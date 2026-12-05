@@ -39,7 +39,7 @@ def build_brains(cfg: Config) -> dict[str, Brain]:
         "claude": ClaudeBrain(cl.get("model", "claude-haiku-5-5"),
                               cl.get("api_key_env", "ANTHROPIC_API_KEY"),
                               bool(cl.get("enabled", False))),
-        "gemini": OpenAICompatBrain("gemini", gm.get("model", "gemini-3.8-flash"),
+        "gemini": OpenAICompatBrain("gemini", gm.get("model", "gemini-3.5-flash-lite"),
                                     gm.get("base_url",
                                            "https://generativelanguage.googleapis.com/v1beta/openai/"),
                                     gm.get("api_key_env", "GEMINI_API_KEY")),

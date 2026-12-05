@@ -42,7 +42,7 @@ class ToolChat:
         self.on_tool = on_tool
         self.media = media
         cfg = alfred.cfg
-        self.model = cfg.get("brain.gemini.model", "gemini-3.8-flash")
+        self.model = cfg.get("brain.gemini.model", "gemini-3.5-flash-lite")
         # tried in order when a model is overloaded (503) or rate-limited (429)
         self.fallbacks = list(cfg.get("brain.gemini.fallback_models",
                                       ["gemini-3.5-flash-lite", "gemini-3.5-flash"]))

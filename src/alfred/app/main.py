@@ -28,7 +28,8 @@ LANGS = {"": "Follow my language (Kannada / English)", "kn": "Kannada", "en-IN":
          "en-US": "English (US)", "en-GB": "English (UK)"}
 BRAIN_MODELS = {
     "ollama": None,  # filled from the local Ollama install
-    "gemini": ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-pro"],
+    # free tier: 3.5 Flash-Lite allows 15 requests/min and 500/day; 3.8 Flash only 5/min, 20/day
+    "gemini": ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.8-flash"],
     "openai": ["gpt-6-luna", "gpt-6.1-terra"],
     "groq": ["llama-3.3-70b-versatile"],
     "claude": ["claude-haiku-5-5", "claude-sonnet-5-5"],
@@ -36,7 +37,7 @@ BRAIN_MODELS = {
 HISTORY = 60  # seconds of resource history in the charts
 EVENT_MODELS = {
     "gemini:gemini-3.5-flash-lite": "Gemini 3.5 Flash-Lite (fast, cloud)",
-    "gemini:gemini-3.8-flash": "Gemini 3.8 Flash (smarter, cloud)",
+    "gemini:gemini-3.5-flash": "Gemini 3.5 Flash (smarter, cloud)",
     "ollama:qwen3-vl:4b-instruct": "Qwen3-VL 4B (local, slower)",
 }
 

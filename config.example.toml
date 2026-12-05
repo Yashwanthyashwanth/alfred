@@ -30,7 +30,7 @@ base_url = "https://api.groq.com/openai/v1"
 api_key_env = "GROQ_API_KEY"
 
 [brain.gemini]
-model = "gemini-3.8-flash"     # text chat through Gemini (uses GEMINI_API_KEY)
+model = "gemini-3.5-flash-lite"  # text chat; free tier 15 req/min, 500/day (3.8 Flash: 5/min, 20/day)
 base_url = "https://generativelanguage.googleapis.com/v1beta/openai/"
 api_key_env = "GEMINI_API_KEY"
 
