@@ -1,0 +1,285 @@
+"""`alfred live`: talk to Alfred through the Gemini Live API.
+
+One WebSocket carries everything: mic audio (16 kHz PCM) and, with --camera, one webcam
+JPEG per second go up; Gemini's own voice (24 kHz PCM) and transcripts of both sides come
+back. Gemini handles turn-taking and barge-in. Alfred's part is the persona, a
+`memory_search` tool backed by the local SQLite memory, and logging both sides of the
+conversation into that memory so `alfred recall` / `alfred ask` keep working.
+
+Audio and camera frames leave the laptop (to Google). Needs GEMINI_API_KEY in .env and the
+`gemini` extra (`google-genai`).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import threading
+import time
+
+import numpy as np
+
+from ..assistant import PERSONA, Alfred
+from ..brain import is_kannada
+from ..memory import format_evidence
+
+MIC_RATE = 16000
+OUT_RATE = 24000
+CHUNK_MS = 50
+
+LIVE_EXTRA = """
+
+You are speaking live through a microphone and speaker{camera}. You cannot remember \
+anything by yourself between sessions: whenever {user} asks about the past (what they \
+said, did, wore, where they put something, who visited), call memory_search first and \
+answer from what it returns, with the time. Keep replies short and conversational."""
+
+CAMERA_NOTE = ", and you can see {user} through the laptop webcam (one frame per second)"
+
+
+class _Player:
+    """Plays 24 kHz PCM from a byte buffer; `clear()` drops queued audio on barge-in."""
+
+    def __init__(self, device=None):
+        import sounddevice as sd
+        self._buf = bytearray()
+        self._lock = threading.Lock()
+        self.playing_until = 0.0
+        self._stream = sd.RawOutputStream(samplerate=OUT_RATE, channels=1, dtype="int16",
+                                          device=device, callback=self._callback,
+                                          blocksize=int(OUT_RATE * CHUNK_MS / 1000))
+        self._stream.start()
+
+    def _callback(self, outdata, frames, time_info, status):
+        n = frames * 2
+        with self._lock:
+            chunk = bytes(self._buf[:n])
+            del self._buf[:n]
+        outdata[:len(chunk)] = chunk
+        if len(chunk) < n:
+            outdata[len(chunk):] = b"\x00" * (n - len(chunk))
+
+    def add(self, pcm: bytes) -> None:
+        with self._lock:
+            self._buf.extend(pcm)
+            queued = len(self._buf) / 2 / OUT_RATE
+        self.playing_until = time.time() + queued
+
+    def clear(self) -> None:
+        with self._lock:
+            self._buf.clear()
+        self.playing_until = 0.0
+
+    def close(self) -> None:
+        self._stream.stop()
+        self._stream.close()
+
+
+class GeminiLive:
+    def __init__(self, alfred: Alfred, camera: bool = False, out=print):
+        from google import genai
+        self.alfred = alfred
+        self.cfg = alfred.cfg
+        self.camera = camera
+        self.out = out
+        live = self.cfg.section("live")
+        self.model = live.get("model", "gemini-4-live")
+        self.voice = live.get("voice", "Charon")
+        self.language_code = live.get("language_code", "") or None
+        self.half_duplex = bool(live.get("half_duplex", False))
+        self.mic_device = self.cfg.get("voice.input_device") or None
+        self.out_device = self.cfg.get("voice.output_device") or None
+        key = os.environ.get(live.get("api_key_env", "GEMINI_API_KEY"))
+        if not key:
+            raise RuntimeError("set GEMINI_API_KEY in .env (create one at aistudio.google.com/apikey)")
+        self.client = genai.Client(api_key=key, http_options={"api_version": "v1beta"})
+        self.resume_handle: str | None = None
+        self._user_text: list[str] = []
+        self._model_text: list[str] = []
+        self._user_t0: float | None = None
+
+    # ---- config -------------------------------------------------------------------
+
+    def _config(self):
+        from google.genai import types
+        user = self.cfg.get("general.user_name", "sir")
+        now = time.strftime("%A %d %B %Y, %H:%M")
+        system = PERSONA.format(user=user, now=now) + LIVE_EXTRA.format(
+            user=user, camera=CAMERA_NOTE.format(user=user) if self.camera else "")
+        speech = types.SpeechConfig(
+            voice_config=types.VoiceConfig(
+                prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=self.voice)),
+            language_code=self.language_code)
+        memory_tool = types.Tool(function_declarations=[types.FunctionDeclaration(
+            name="memory_search",
+            description=("Search Alfred's long-term memory of past conversations and camera "
+                         "observations. Use for any question about the past."),
+            parameters=types.Schema(type="OBJECT", properties={
+                "query": types.Schema(type="STRING",
+                                      description="the question, e.g. 'where did I keep my passport'"),
+            }, required=["query"]))])
+        return types.LiveConnectConfig(
+            response_modalities=["AUDIO"],
+            system_instruction=system,
+            speech_config=speech,
+            tools=[memory_tool],
+            input_audio_transcription=types.AudioTranscriptionConfig(),
+            output_audio_transcription=types.AudioTranscriptionConfig(),
+            context_window_compression=types.ContextWindowCompressionConfig(
+                sliding_window=types.SlidingWindow()),
+            session_resumption=types.SessionResumptionConfig(handle=self.resume_handle),
+            media_resolution=types.MediaResolution.MEDIA_RESOLUTION_LOW if self.camera else None,
+        )
+
+    # ---- tasks --------------------------------------------------------------------
+
+    async def _send_mic(self, session, q: asyncio.Queue):
+        from google.genai import types
+        while True:
+            pcm = await q.get()
+            if self.half_duplex and time.time() < self.player.playing_until:
+                continue  # speakers without headphones: don't let Gemini hear itself
+            await session.send_realtime_input(
+                audio=types.Blob(data=pcm, mime_type=f"audio/pcm;rate={MIC_RATE}"))
+
+    async def _send_camera(self, session):
+        import cv2
+        from google.genai import types
+        cap = cv2.VideoCapture(int(self.cfg.get("vision.camera_index", 0)), cv2.CAP_MSMF)
+        if not cap.isOpened():
+            self.out("camera would not open; continuing with voice only")
+            return
+        try:
+            while True:
+                ok, frame = await asyncio.to_thread(cap.read)
+                if ok:
+                    h, w = frame.shape[:2]
+                    s = 768 / max(h, w)
+                    if s < 1:
+                        frame = cv2.resize(frame, (int(w * s), int(h * s)))
+                    ok, jpg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
+                    if ok:
+                        await session.send_realtime_input(
+                            video=types.Blob(data=jpg.tobytes(), mime_type="image/jpeg"))
+                await asyncio.sleep(1.0)
+        finally:
+            cap.release()
+
+    def _memory_search(self, query: str) -> str:
+        evs = self.alfred.retriever.search(query, top_k=int(self.cfg.get("memory.top_k", 8)))
+        return format_evidence(evs) or "No matching memories."
+
+    def _flush_turn(self) -> None:
+        said = "".join(self._user_text).strip()
+        reply = "".join(self._model_text).strip()
+        if said:
+            self.alfred.log(said, "me", self._user_t0, time.time(),
+                            lang="kn" if is_kannada(said) else "en")
+        if reply:
+            self.alfred.log(reply, "alfred", lang="kn" if is_kannada(reply) else "en")
+        self._user_text.clear()
+        self._model_text.clear()
+        self._user_t0 = None
+
+    async def _receive(self, session):
+        # session.receive() ends after each turn_complete, so keep re-entering it
+        while True:
+            got_any = False
+            async for msg in session.receive():
+                got_any = True
+                if not await self._handle(session, msg):
+                    return  # go_away: outer loop reconnects with the resumption handle
+            if not got_any:
+                return  # socket closed
+
+    async def _handle(self, session, msg) -> bool:
+        from google.genai import types
+        if True:
+            if msg.session_resumption_update and msg.session_resumption_update.new_handle:
+                self.resume_handle = msg.session_resumption_update.new_handle
+            if msg.go_away is not None:
+                self.out("(reconnecting...)")
+                return False
+            if msg.tool_call:
+                responses = []
+                for fc in msg.tool_call.function_calls:
+                    if fc.name == "memory_search":
+                        q = (fc.args or {}).get("query", "")
+                        self.out(f"  [memory_search: {q}]")
+                        result = await asyncio.to_thread(self._memory_search, q)
+                    else:
+                        result = f"unknown tool {fc.name}"
+                    responses.append(types.FunctionResponse(id=fc.id, name=fc.name,
+                                                            response={"result": result}))
+                await session.send_tool_response(function_responses=responses)
+            sc = msg.server_content
+            if sc is None:
+                return True
+            if sc.input_transcription and sc.input_transcription.text:
+                if self._user_t0 is None:
+                    self._user_t0 = time.time()
+                self._user_text.append(sc.input_transcription.text)
+            if sc.output_transcription and sc.output_transcription.text:
+                self._model_text.append(sc.output_transcription.text)
+            if sc.model_turn:
+                for part in sc.model_turn.parts or []:
+                    if part.inline_data and part.inline_data.data:
+                        self.player.add(part.inline_data.data)
+            if sc.interrupted:
+                self.player.clear()
+            if sc.turn_complete or sc.interrupted:
+                said = "".join(self._user_text).strip()
+                reply = "".join(self._model_text).strip()
+                if said:
+                    self.out(f"you> {said}")
+                if reply:
+                    self.out(f"alfred> {reply}{' (interrupted)' if sc.interrupted else ''}")
+                self._flush_turn()
+        return True
+
+    # ---- main ---------------------------------------------------------------------
+
+    async def run(self):
+        import sounddevice as sd
+        loop = asyncio.get_running_loop()
+        mic_q: asyncio.Queue = asyncio.Queue(maxsize=200)
+
+        def on_mic(indata, frames, time_info, status):
+            data = bytes(indata)
+            loop.call_soon_threadsafe(lambda: mic_q.full() or mic_q.put_nowait(data))
+
+        self.player = _Player(self.out_device)
+        mic = sd.RawInputStream(samplerate=MIC_RATE, channels=1, dtype="int16",
+                                device=self.mic_device, callback=on_mic,
+                                blocksize=int(MIC_RATE * CHUNK_MS / 1000))
+        mic.start()
+        self.out(f"Live with {self.model} (voice {self.voice}){' + camera' if self.camera else ''}. "
+                 "Just talk. Ctrl+C to stop.")
+        try:
+            while True:
+                try:
+                    async with self.client.aio.live.connect(model=self.model,
+                                                            config=self._config()) as session:
+                        tasks = [asyncio.create_task(self._send_mic(session, mic_q)),
+                                 asyncio.create_task(self._receive(session))]
+                        if self.camera:
+                            tasks.append(asyncio.create_task(self._send_camera(session)))
+                        done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                        for t in pending:
+                            t.cancel()
+                        for t in done:
+                            if t.exception():
+                                raise t.exception()
+                except (asyncio.CancelledError, KeyboardInterrupt):
+                    raise
+                except Exception as e:
+                    if self.resume_handle is None:
+                        raise
+                    self.out(f"(connection dropped: {e}; reconnecting)")
+                    await asyncio.sleep(1)
+                self._flush_turn()
+        finally:
+            self._flush_turn()
+            mic.stop()
+            mic.close()
+            self.player.close()

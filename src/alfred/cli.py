@@ -130,6 +130,21 @@ def cmd_stats(args) -> None:
         print(f"{k:<12} {v}")
 
 
+def cmd_live(args) -> None:
+    import asyncio
+    from .live.gemini import GeminiLive
+    cfg, alfred = _make_alfred(args)
+    try:
+        live = GeminiLive(alfred, camera=args.camera, out=lambda s: _out(s))
+    except (RuntimeError, ImportError) as e:
+        _out(f"can't start live mode: {e}", "red")
+        return
+    try:
+        asyncio.run(live.run())
+    except KeyboardInterrupt:
+        _out("bye", "dim")
+
+
 def cmd_setup_kannada(args) -> None:
     from .speech.stt import KANNADA_HF_MODEL, download_kannada_model
     cfg = load_config(args.config)
@@ -279,6 +294,10 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("brains", help="list brains and whether each is ready").set_defaults(fn=cmd_brains)
     sub.add_parser("devices", help="list audio devices").set_defaults(fn=cmd_devices)
     sub.add_parser("stats", help="memory row counts").set_defaults(fn=cmd_stats)
+    s = sub.add_parser("live", help="real-time voice (and camera) through Gemini Live; "
+                                    "audio/video go to Google")
+    s.add_argument("--camera", action="store_true", help="also stream the webcam (1 frame/s)")
+    s.set_defaults(fn=cmd_live)
     sub.add_parser("setup-kannada", help="download and convert the Kannada speech model (~3 GB)"
                    ).set_defaults(fn=cmd_setup_kannada)
 

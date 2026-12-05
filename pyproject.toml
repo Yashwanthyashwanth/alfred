@@ -39,10 +39,14 @@ kannada = [
     "parler-tts @ git+https://github.com/huggingface/parler-tts.git",
     "transformers>=4.46",
 ]
+# Real-time voice/camera through the Gemini Live API (alfred live)
+gemini = [
+    "google-genai>=1.50",
+]
 claude = [
     "anthropic>=0.40",
 ]
-all = ["alfred[voice,vision,embeddings,claude]"]
+all = ["alfred[voice,vision,embeddings,claude,gemini]"]
 dev = ["pytest>=8"]
 
 [project.scripts]
