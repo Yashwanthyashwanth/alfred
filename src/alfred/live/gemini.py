@@ -17,7 +17,7 @@ import os
 import threading
 import time
 
-import numpy as np
+import numpy as np  # noqa: F401  (also used for event frames)
 
 from ..assistant import PERSONA, Alfred
 from ..brain import is_kannada
@@ -49,6 +49,23 @@ press_keys and scroll tools. Coordinates are 0-1000 across the latest frame (0,0
 1000,1000 bottom-right). Work step by step: act, then look at the next frame before the next \
 action. Say briefly what you are about to do. Never open, read or type anything about .env \
 files; if a tool refuses, tell {user} why and stop."""
+
+EVENT_PROMPT = """
+
+EVENT DIARY: you keep {user}'s visual diary. Whenever something noteworthy happens in what you \
+see or hear (camera or shared screen), call record_event, silently, without announcing it: a \
+call starting or ending (WhatsApp, Zoom, phone) and who was on it, someone arriving or leaving, \
+{user} starting a new activity (eating, drinking, reading, working, exercising), something \
+important shown on screen (a decision, a booking, a message, a document), or anything {user} \
+says to remember. Do not record small movements or the same thing twice. Messages starting with \
+[visual check] come from the camera system, not from {user}: never speak in reply to them; \
+either call record_event or do nothing."""
+
+EVENT_TOOL = ("record_event", "Save a moment to the visual diary with a photo of what you see now.", {
+    "title": ("STRING", "short title, e.g. 'WhatsApp video call with a friend started'"),
+    "details": ("STRING", "one or two sentences: who, what, anything worth remembering"),
+    "people": ("STRING", "who was involved, if known"),
+}, ["title"])
 
 CONTROL_TOOLS = [
     ("click", "Click on the shared screen.", {
@@ -125,6 +142,13 @@ class GeminiLive:
         self.frame_source = frame_source
         self.controller = None   # app.screen.Controller when the screen is shared
         self.workspace = None    # tools.workspace.Workspace when folders are shared
+        self.record_events = bool(self.cfg.get("live.record_events", True))
+        self.event_sink = None   # callable(Event) for the UI; events are stored either way
+        self.events: list = []
+        self._last_jpeg: bytes | None = None
+        self._source = "camera"
+        self._silent_turn = False
+        self._gate = None
         self.on_event = on_event or (lambda kind, data: None)
         self.muted = False
         self.session = None
@@ -155,7 +179,8 @@ class GeminiLive:
         now = time.strftime("%A %d %B %Y, %H:%M")
         system = PERSONA.format(user=user, now=now) + LIVE_EXTRA.format(
             user=user, camera=CAMERA_NOTE.format(user=user) if self.camera else "") \
-            + SCREEN_EXTRA.format(user=user) + WS_PROMPT.format(user=user)
+            + SCREEN_EXTRA.format(user=user) + WS_PROMPT.format(user=user) \
+            + (EVENT_PROMPT.format(user=user) if self.record_events else "")
         speech = types.SpeechConfig(
             voice_config=types.VoiceConfig(
                 prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=self.voice)),
@@ -173,7 +198,8 @@ class GeminiLive:
                 parameters=types.Schema(type="OBJECT", properties={
                     k: types.Schema(type=typ, description=d) for k, (typ, d) in props.items()},
                     required=req))
-            for name, desc, props, req in CONTROL_TOOLS + WS_TOOLS])
+            for name, desc, props, req in CONTROL_TOOLS + WS_TOOLS
+            + ([EVENT_TOOL] if self.record_events else [])])
         return types.LiveConnectConfig(
             response_modalities=["AUDIO"],
             system_instruction=system,
@@ -207,8 +233,12 @@ class GeminiLive:
             while True:
                 jpg = await asyncio.to_thread(self.frame_source)
                 if jpg:
+                    self._last_jpeg = jpg
+                    self._source = "screen" if self.controller is not None else "camera"
                     await session.send_realtime_input(
                         video=types.Blob(data=jpg, mime_type="image/jpeg"))
+                    if self.record_events:
+                        await self._maybe_visual_check(session, jpg)
                 await asyncio.sleep(1.0)
         cap = cv2.VideoCapture(int(self.cfg.get("vision.camera_index", 0)), cv2.CAP_MSMF)
         if not cap.isOpened():
@@ -229,6 +259,46 @@ class GeminiLive:
                 await asyncio.sleep(1.0)
         finally:
             cap.release()
+
+    async def _maybe_visual_check(self, session, jpg: bytes) -> None:
+        """Cheap local gate on the frames Gemini already sees; on a settled new scene, ask the
+        same Live model (silently) whether it is worth a diary entry."""
+        import cv2
+        from ..vision.events import SceneGate, _tiny
+        if self._gate is None:
+            self._gate = SceneGate(threshold=0.06, settle_frames=3, settle_max=0.04, cooldown_s=20)
+            self._gate_started = time.time()
+        img = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR)
+        if img is None:
+            return
+        tiny = _tiny(img)
+        fired = self._gate.update(tiny, time.time())
+        if fired:
+            self._gate.accept(tiny)
+        # skip the very first frame, and never interrupt a conversation in progress
+        if (not fired or time.time() - self._gate_started < 5 or self._user_text
+                or self._model_text or time.time() < self.player.playing_until):
+            return
+        from google.genai import types
+        self._silent_turn = True
+        await session.send_client_content(turns=types.Content(role="user", parts=[types.Part(
+            text=f"[visual check] The {self._source} view just changed. If this is a noteworthy "
+                 "moment, call record_event; otherwise do nothing. Do not speak.")]),
+            turn_complete=True)
+
+    def _record_event(self, args: dict) -> str:
+        from ..vision.events import save_event
+        title = str(args.get("title", "")).strip() or "event"
+        ev = save_event(self.alfred.store, self.cfg.data_dir, self._last_jpeg, title,
+                        str(args.get("details", "")).strip(), self._source,
+                        str(args.get("people", "")).strip())
+        self.events.append(ev)
+        if self.event_sink:
+            try:
+                self.event_sink(ev)
+            except Exception:
+                pass
+        return f"recorded: {title}" + ("" if ev.image else " (no photo available)")
 
     def _memory_search(self, query: str) -> str:
         evs = self.alfred.retriever.search(query, top_k=int(self.cfg.get("memory.top_k", 8)))
@@ -264,8 +334,9 @@ class GeminiLive:
             try:
                 self.alfred.usage.record(
                     "gemini", self.model,
-                    "live_screen" if self.controller is not None else
-                    ("live_camera" if self.camera else "live_voice"),
+                    "live_event_check" if self._silent_turn else
+                    ("live_screen" if self.controller is not None else
+                     ("live_camera" if self.camera else "live_voice")),
                     tokens_from_gemini(msg.usage_metadata),
                     latency_ms=(self.last_latency or 0) * 1000 or None,
                     request="".join(self._user_text), response="".join(self._model_text),
@@ -287,6 +358,9 @@ class GeminiLive:
                         self.out(f"  [memory_search: {q}]")
                         self.on_event("tool", q)
                         result = await asyncio.to_thread(self._memory_search, q)
+                    elif fc.name == "record_event":
+                        result = await asyncio.to_thread(self._record_event, args)
+                        self.on_event("tool", f"📸 diary: {args.get('title', '')}")
                     elif fc.name in WS_TOOL_NAMES:
                         self.on_event("tool", f"{fc.name} {args.get('path') or args.get('command') or ''}")
                         result = await call_tool(self.workspace, fc.name, args)
@@ -314,11 +388,13 @@ class GeminiLive:
                 self._user_text.append(sc.input_transcription.text)
                 self._last_heard = time.time()
                 self._awaiting_audio = True
-            if sc.output_transcription and sc.output_transcription.text:
+            if sc.output_transcription and sc.output_transcription.text and not self._silent_turn:
                 self._model_text.append(sc.output_transcription.text)
             if sc.model_turn:
                 for part in sc.model_turn.parts or []:
                     if part.inline_data and part.inline_data.data:
+                        if self._silent_turn:
+                            continue  # a background visual check: never speak for it
                         if self._awaiting_audio and self._last_heard:
                             self.last_latency = time.time() - self._last_heard
                             self.on_event("latency", self.last_latency)
@@ -326,6 +402,11 @@ class GeminiLive:
                         self.player.add(part.inline_data.data)
             if sc.interrupted:
                 self.player.clear()
+            if (sc.turn_complete or sc.interrupted) and self._silent_turn:
+                self._silent_turn = False
+                if not self._user_text:
+                    self._model_text.clear()
+                    return True
             if sc.turn_complete or sc.interrupted:
                 said = "".join(self._user_text).strip()
                 reply = "".join(self._model_text).strip()

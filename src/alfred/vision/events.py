@@ -118,6 +118,34 @@ class WatchStats:
     errors: list[str] = field(default_factory=list)
 
 
+def save_event(store, data_dir: Path, jpeg: bytes | None, title: str, details: str = "",
+               source: str = "camera", people: str = "", ts: float | None = None,
+               side: int = 320, quality: int = 55) -> Event:
+    """Save a small copy of `jpeg` under data/events and log it in memory."""
+    import cv2
+    now = ts or time.time()
+    path = None
+    fid = None
+    if jpeg:
+        img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+        if img is not None:
+            h, w = img.shape[:2]
+            s = side / max(h, w)
+            if s < 1:
+                img = cv2.resize(img, (int(w * s), int(h * s)), interpolation=cv2.INTER_AREA)
+            rel = Path("events") / time.strftime("%Y-%m-%d", time.localtime(now)) / \
+                time.strftime("%H%M%S", time.localtime(now))
+            rel = rel.with_name(rel.name + f"_{source}.jpg")
+            path = Path(data_dir) / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, quality])[1].tobytes())
+            fid = store.add_frame(rel.as_posix(), ts=now, caption=f"event: {title}. {details}".strip())
+    store.add_observation("event", f"{title}. {details}".strip(), ts=now, frame_id=fid)
+    if people:
+        store.add_observation("people", people, ts=now, frame_id=fid)
+    return Event(now, title, details, path, fid)
+
+
 class Judge:
     """Vision model behind the second stage: 'gemini:<model>' or 'ollama:<model>'."""
 

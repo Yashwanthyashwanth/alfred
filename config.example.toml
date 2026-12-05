@@ -72,7 +72,7 @@ save_audio = true
 model = "gemini-4-live"
 voice = "Charon"              # a Gemini prebuilt voice; e.g. Charon, Kore, Puck, Fenrir
 language_code = ""            # empty = follow the speaker (Kannada or English); or "kn", "en-IN"
-half_duplex = true            # ignore the mic while Alfred talks; false = interrupt freely (headphones)
+record_events = true          # Live records diary events (calls, visitors, activities) itself`nhalf_duplex = true            # ignore the mic while Alfred talks; false = interrupt freely (headphones)
 api_key_env = "GEMINI_API_KEY"
 
 [workspace]

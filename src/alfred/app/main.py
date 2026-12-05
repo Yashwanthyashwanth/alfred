@@ -67,6 +67,7 @@ class AppState:
         self.chat_ms: float | None = None
         self.watcher = None
         self.new_events: list = []
+        self.live_events: deque = deque(maxlen=50)
         self.share = None
         self.controller = None
         self.actions: list[str] = []
@@ -173,9 +174,10 @@ def build(state: AppState) -> None:
                 with ui.row().classes("w-full items-center justify-between"):
                     ui.label("Event diary").classes("text-lg font-medium")
                     ev_switch = ui.switch("Watch for events", value=False)
-                ui.label("Keeps a small photo only when what you're doing changes (started "
-                         "drinking, took a call, someone came in). Static periods and small "
-                         "movements cost nothing.").classes("spec")
+                ui.label("While Live is on, Alfred records events automatically with the same "
+                         "Gemini model, from the camera or the shared screen (calls, visitors, "
+                         "new activities, important things on screen). The switch runs a "
+                         "separate watcher when Live is off.").classes("spec")
                 ev_model = ui.select(EVENT_MODELS, value=state.cfg.get("events.model",
                                      "gemini:gemini-3.5-flash-lite"),
                                      label="Judge model").classes("w-80")
@@ -184,13 +186,13 @@ def build(state: AppState) -> None:
 
                 def draw_events():
                     ev_row.clear()
-                    w = state.watcher
-                    if not w:
-                        return
+                    evs = list(state.live_events) + (list(state.watcher.events) if state.watcher else [])
+                    evs.sort(key=lambda e: e.ts, reverse=True)
                     with ev_row:
-                        for ev in list(w.events)[:12]:
+                        for ev in evs[:12]:
                             with ui.column().classes("gap-0 shrink-0 w-[150px]"):
-                                ui.image(str(ev.image)).classes("w-[150px] rounded")
+                                if ev.image:
+                                    ui.image(str(ev.image)).classes("w-[150px] rounded")
                                 ui.label(time.strftime("%H:%M:%S", time.localtime(ev.ts))
                                          ).classes("metric-label")
                                 ui.label(ev.activity).classes("spec leading-tight")
@@ -221,6 +223,9 @@ def build(state: AppState) -> None:
 
                 def refresh_events():
                     w = state.watcher
+                    if state.live is not None and state.live.record_events and not (w and w.running):
+                        n = len(state.live.events)
+                        ev_stats.set_text(f"Recording through Live: {n} event(s) this session.")
                     if w and w.running:
                         s = w.stats
                         judge = f", last judge {s.last_judge_s:.1f} s" if s.last_judge_s else ""
@@ -570,6 +575,11 @@ def build(state: AppState) -> None:
                             state.live.half_duplex = not phones.value
                             state.live.controller = state.controller
                             state.live.workspace = state.workspace
+
+                            def on_live_event(ev):
+                                state.live_events.appendleft(ev)
+                                state.new_events.append(ev)
+                            state.live.event_sink = on_live_event
                             state.live.camera = True  # always stream: camera or shared screen
                             live_btn.set_text("Stop Live voice")
                             live_btn.props("color=negative")

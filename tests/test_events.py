@@ -97,3 +97,17 @@ def test_lighting_change_alone_is_not_a_candidate():
     g.update(_tiny(room), 0)
     fired = [g.update(_tiny(brighter), float(i)) for i in range(1, 10)]
     assert not any(fired)
+
+
+def test_save_event_stores_small_photo_and_memory(tmp_path):
+    import cv2
+    from alfred.vision.events import save_event
+    store = MemoryStore(tmp_path / "m.db", tmp_path)
+    jpg = cv2.imencode(".jpg", _scene(9, 720, 1280))[1].tobytes()
+    ev = save_event(store, tmp_path, jpg, "WhatsApp video call started", "with Ravi",
+                    source="screen", people="Ravi")
+    assert ev.image.exists() and ev.image.stat().st_size < 30_000
+    assert ev.image.name.endswith("_screen.jpg")
+    obs = store.conn.execute("SELECT slot, value FROM observation").fetchall()
+    assert ("event", "WhatsApp video call started. with Ravi") in [tuple(o) for o in obs]
+    assert ("people", "Ravi") in [tuple(o) for o in obs]
