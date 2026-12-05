@@ -130,6 +130,27 @@ def cmd_stats(args) -> None:
         print(f"{k:<12} {v}")
 
 
+def cmd_memory(args) -> None:
+    from .assistant import Alfred
+    from .memory.semantic import build_semantic
+    cfg = load_config(args.config)
+    alfred = Alfred(cfg)
+    idx = build_semantic(alfred, cfg)
+    if args.action == "drop":
+        print(f"deleted {idx.drop(args.model)} vectors made by {args.model} (text kept)")
+    elif args.action == "reembed":
+        print(f"cleared {idx.reembed(args.model)} vectors; rebuilding...")
+        while idx.step(batch=100):
+            pass
+    elif args.action == "index":
+        n = 0
+        while (d := idx.step(batch=100)):
+            n += sum(d.values())
+        print(f"embedded {n} items")
+    for name, s in idx.stats()["models"].items():
+        print(f"{name:28} {s['vectors']:>7} vectors   {s['missing'] if s['missing'] is not None else '-':>6} waiting")
+
+
 def cmd_usage(args) -> None:
     from .usage import UsageLog, day_start, month_start, projected_month
     cfg = load_config(args.config)
@@ -314,6 +335,10 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("brains", help="list brains and whether each is ready").set_defaults(fn=cmd_brains)
     sub.add_parser("devices", help="list audio devices").set_defaults(fn=cmd_devices)
     sub.add_parser("stats", help="memory row counts").set_defaults(fn=cmd_stats)
+    s = sub.add_parser("memory", help="memory index per embedding model: status, index, reembed, drop")
+    s.add_argument("action", nargs="?", default="status", choices=["status", "index", "reembed", "drop"])
+    s.add_argument("model", nargs="?", default="", help="e.g. e5-small@384 or gemini-embedding-2@768")
+    s.set_defaults(fn=cmd_memory)
     s = sub.add_parser("usage", help="model calls, tokens and cost per provider")
     s.set_defaults(fn=cmd_usage)
     s = sub.add_parser("app", help="open the Alfred desktop app")

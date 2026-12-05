@@ -88,6 +88,10 @@ class AppState:
         self._models = None
         self.index = None
         self.picker = None
+        from ..memory.semantic import build_semantic, start_indexer
+        self.semantic = build_semantic(self.alfred, self.cfg)
+        self.facts.semantic = self.semantic
+        start_indexer(self.semantic)
         self.scene_changes: list[str] = []
         self.live = None
         self.live_task: asyncio.Task | None = None
@@ -165,6 +169,8 @@ class AppState:
         self.cfg = cfg
         brain = self.alfred.brains.active
         self.alfred = Alfred(cfg)
+        self.alfred.semantic = self.semantic
+        self.alfred.retriever.semantic = self.semantic
         if brain in self.alfred.brains.brains and brain != cfg.get("brain.default"):
             self.alfred.brains.switch(cfg.get("brain.default", brain))
 
@@ -771,6 +777,9 @@ def build(state: AppState) -> None:
                                     _log_error("live", e)
                                     ui.notify(f"Live stopped: {e}", type="negative", timeout=10000)
                                 finally:
+                                    done_live = state.live
+                                    if done_live is not None:   # one searchable line per conversation
+                                        asyncio.create_task(run.io_bound(done_live.summarize_session))
                                     state.live = None
                                     live_btn.set_text("Start Live voice")
                                     live_btn.props("color=primary")

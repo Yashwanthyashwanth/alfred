@@ -47,6 +47,11 @@ command = "codex"
 # Dense search is optional; BM25 + time filters work without it.
 embeddings = false
 embedding_model = "intfloat/multilingual-e5-small"
+# Meaning search: Gemini Embedding 2 for text memories (free tier), local e5-small on the GPU as
+# offline backup. Vectors are tagged by model; manage them with `alfred memory`.
+use_gemini_embeddings = true
+gemini_embedding_model = "gemini-embedding-2"
+gemini_embedding_dim = 768
 top_k = 8
 
 [voice]

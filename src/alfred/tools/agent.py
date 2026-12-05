@@ -132,6 +132,10 @@ class ToolChat:
                     result = format_evidence(evs) or "No matching memories."
                 else:
                     result = await call_tool(self.workspace, fc.name, args)
+                if fc.name not in ("memory_search", "list_folder", "read_file", "search_files",
+                                   "display_scroll", "media_control"):
+                    brief = ", ".join(f"{k}={str(v)[:60]}" for k, v in args.items())
+                    self.alfred.store.add_action(fc.name, f"{fc.name}({brief}) -> {str(result)[:240]} | asked: {text[:160]}")
                 parts.append(types.Part.from_function_response(name=fc.name,
                                                                response={"result": result}))
             self.history.append(types.Content(role="user", parts=parts))

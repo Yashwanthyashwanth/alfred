@@ -6,13 +6,16 @@ re-check from the design come later; the evidence list keeps image refs so they 
 
 from __future__ import annotations
 
+import re
 import time
 from datetime import datetime
 
 from .planner import QueryPlan, plan
 from .store import Evidence, MemoryStore
 
-RRF_K = 60
+RRF_K = 20          # small k: being the top match counts for more than being in many lists
+PAST_CUES = re.compile(r"\b(remember|recall|back|ago|before|earlier|last time|once|used to|months?|years?)\b",
+                       re.IGNORECASE)
 RECENCY_TAU_S = 7 * 24 * 3600
 
 
@@ -48,13 +51,28 @@ def rrf(rankings: list[list[Evidence]], k: int = RRF_K) -> list[Evidence]:
 
 
 class Retriever:
-    def __init__(self, store: MemoryStore, embedder: Embedder | None = None):
+    def __init__(self, store: MemoryStore, embedder: Embedder | None = None, semantic=None):
         self.store = store
         self.embedder = embedder
+        self.semantic = semantic        # memory.semantic.SemanticIndex (per-model vectors)
 
     def index(self, kind: str, item_id: int, ts: float, text: str) -> None:
         if self.embedder and text:
             self.store.put_embedding(kind, item_id, ts, self.embedder.embed([text])[0])
+
+    def _semantic(self, q: QueryPlan) -> list[list[Evidence]]:
+        if self.semantic is None:
+            return []
+        out = []
+        for ranking in self.semantic.search(q.text, q.t0, q.t1):
+            evs = []
+            for kind, iid, sim in ranking:
+                ev = self.store.get_item(kind, iid)
+                if ev:
+                    ev.score = sim
+                    evs.append(ev)
+            out.append(evs)
+        return out
 
     def _dense(self, q: QueryPlan, limit: int = 50) -> list[Evidence]:
         if not self.embedder:
@@ -85,12 +103,26 @@ class Retriever:
             for ev in [e for e in bm25 if e.kind == "utterance"][:3]:
                 joined += self.store.window(ev.ts, 120)
 
-        fused = rrf([r for r in (slots, bm25, dense, joined) if r])
-        if not q.has_time:  # no time named: prefer recent memories a little
-            now_ts = (now or datetime.now().astimezone()).timestamp()
-            for ev in fused:
-                ev.score *= 0.7 + 0.3 * pow(2.718, -(now_ts - ev.ts) / RECENCY_TAU_S)
-            fused.sort(key=lambda e: -e.score)
+        fused = rrf([r for r in (slots, bm25, dense, joined, *self._semantic(q)) if r])
+        reminiscing = bool(PAST_CUES.search(question))
+        now_ts = (now or datetime.now().astimezone()).timestamp()
+        for ev in fused:
+            # no time named and not reminiscing: prefer recent memories a little
+            if not q.has_time and not reminiscing:
+                ev.score *= 0.85 + 0.15 * pow(2.718, -(now_ts - ev.ts) / RECENCY_TAU_S)
+            if ev.kind == "fact":
+                ev.score *= 1.5              # Yashwanth's own corrections outrank everything
+            elif ev.kind == "action":
+                ev.score *= 1.2              # what Alfred did is usually what's being asked about
+        fused.sort(key=lambda e: -e.score)
+        # identical lines (the same request said many times) shouldn't crowd out everything else
+        seen, unique = set(), []
+        for ev in fused:
+            key = ev.text.strip().lower()
+            if key not in seen:
+                seen.add(key)
+                unique.append(ev)
+        fused = unique
         return fused[:top_k]
 
 

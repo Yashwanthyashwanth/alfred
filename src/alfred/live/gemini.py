@@ -160,6 +160,9 @@ class GeminiLive:
         self.facts = None        # memory.facts.Facts
         self.face_fn = None      # jpeg -> [(person_id, display name, named?)]
         self._in_view: dict[int, float] = {}
+        self.session_lines: list[str] = []
+        self.session_actions: list[str] = []
+        self._session_start = time.time()
         self._told: set[int] = set()
         self._face_t = 0.0
         self.video_on = True
@@ -362,8 +365,10 @@ class GeminiLive:
         if said:
             self.alfred.log(said, "me", self._user_t0, time.time(),
                             lang="kn" if is_kannada(said) else "en")
+            self.session_lines.append(f"Yashwanth: {said}")
         if reply:
             self.alfred.log(reply, "alfred", lang="kn" if is_kannada(reply) else "en")
+            self.session_lines.append(f"Alfred: {reply}")
         self._user_text.clear()
         self._model_text.clear()
         self._user_t0 = None
@@ -443,6 +448,7 @@ class GeminiLive:
                         self.on_event("action", f"{fc.name}: {result}")
                     else:
                         result = f"unknown tool {fc.name}"
+                    self._remember_action(fc.name, args, result)
                     responses.append(types.FunctionResponse(id=fc.id, name=fc.name,
                                                             response={"result": result}))
                 await session.send_tool_response(function_responses=responses)
@@ -496,6 +502,46 @@ class GeminiLive:
             await self.session.send_client_content(
                 turns=types.Content(role="user", parts=[types.Part(text=f"[system note] {text}")]),
                 turn_complete=False)
+
+    QUIET_TOOLS = {"memory_search", "record_event", "display_scroll", "media_control",
+                   "list_folder", "read_file", "search_files", "scroll", "click", "press_keys"}
+
+    def _remember_action(self, name: str, args: dict, result) -> None:
+        """What Alfred did becomes a memory ('showed 204554.jpg for "my father"')."""
+        if name in self.QUIET_TOOLS:
+            return
+        try:
+            asked = "".join(self._user_text).strip()[-160:]
+            brief = ", ".join(f"{k}={str(v)[:60]}" for k, v in args.items())
+            self.alfred.store.add_action(
+                name, f"{name}({brief}) -> {str(result)[:240]}" + (f" | asked: {asked}" if asked else ""))
+            self.session_actions.append(f"{name}: {str(result)[:100]}")
+        except Exception:
+            pass
+
+    def summarize_session(self) -> str | None:
+        """One short searchable line for the whole conversation (Flash-Lite, ~1 call)."""
+        lines = self.session_lines[-80:]
+        if len(lines) < 2:
+            return None
+        try:
+            from google.genai import types
+            text = "\n".join(lines) + ("\nActions: " + "; ".join(self.session_actions[-20:]) if self.session_actions else "")
+            r = self.client.models.generate_content(
+                model="gemini-3.5-flash-lite",
+                contents=["Summarise this conversation between Yashwanth and his assistant Alfred in one or "
+                          "two plain sentences for a memory index: topics, requests, what Alfred showed or "
+                          "did, names, decisions. No preamble.\n\n" + text],
+                config=types.GenerateContentConfig(temperature=0.2, max_output_tokens=120))
+            s = (r.text or "").strip()
+            if s:
+                when = time.strftime("%d %b %Y %H:%M", time.localtime(self._session_start))
+                self.alfred.store.add_action("session_summary", f"Conversation on {when}: {s}",
+                                             ts=self._session_start)
+                return s
+        except Exception:
+            return None
+        return None
 
     def _fact_tool(self, name: str, args: dict) -> str:
         if self.facts is None:

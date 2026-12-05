@@ -46,6 +46,7 @@ class Alfred:
                 embedder = Embedder(cfg.get("memory.embedding_model"))
             retriever = Retriever(self.store, embedder)
         self.retriever = retriever
+        self.semantic = None
         self.history: list[Message] = []
         self.paused = False
         from .usage import Tokens, UsageLog

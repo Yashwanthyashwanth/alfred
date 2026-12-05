@@ -46,7 +46,20 @@ class Facts:
             return [{"id": r[0], "ts": r[1], "text": r[2], "kind": r[3]} for r in self.store.conn.execute(
                 "SELECT id, ts, text, kind FROM fact WHERE active = 1 ORDER BY ts")]
 
+    semantic = None   # memory.semantic.SemanticIndex, set by the app
+
     def matching(self, query: str, limit: int = 8) -> list[dict]:
+        if self.semantic is not None:
+            try:
+                ids = []
+                for ranking in self.semantic.search(query, kinds=("fact",), limit=limit):
+                    ids += [iid for _, iid, sim in ranking if sim > 0.3 and iid not in ids]
+                by_id = {f["id"]: f for f in self.all()}
+                hits = [by_id[i] for i in ids if i in by_id][:limit]
+                if hits:
+                    return hits
+            except Exception:
+                pass
         words = [w for w in query.lower().split() if len(w) > 2]
         facts = self.all()
         scored = [(sum(w in f["text"].lower() for w in words), f) for f in facts]

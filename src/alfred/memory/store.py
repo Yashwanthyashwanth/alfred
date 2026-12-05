@@ -98,6 +98,25 @@ END;
 CREATE TRIGGER IF NOT EXISTS frame_ad AFTER DELETE ON frame WHEN old.caption IS NOT NULL BEGIN
     INSERT INTO frame_fts(frame_fts, rowid, caption) VALUES ('delete', old.id, old.caption);
 END;
+
+-- what Alfred did: showed a photo, played a video, opened a site, edited a file, a session summary
+CREATE TABLE IF NOT EXISTS memory_action (
+    id INTEGER PRIMARY KEY,
+    ts REAL NOT NULL,
+    kind TEXT NOT NULL,
+    text TEXT NOT NULL,
+    ref TEXT                         -- file or URL it involved
+);
+CREATE INDEX IF NOT EXISTS memory_action_ts ON memory_action(ts);
+CREATE VIRTUAL TABLE IF NOT EXISTS action_fts USING fts5(
+    text, content='memory_action', content_rowid='id', tokenize='unicode61 remove_diacritics 0'
+);
+CREATE TRIGGER IF NOT EXISTS action_ai AFTER INSERT ON memory_action BEGIN
+    INSERT INTO action_fts(rowid, text) VALUES (new.id, new.text);
+END;
+CREATE TRIGGER IF NOT EXISTS action_ad AFTER DELETE ON memory_action BEGIN
+    INSERT INTO action_fts(action_fts, rowid, text) VALUES ('delete', old.id, old.text);
+END;
 """
 
 
@@ -188,6 +207,11 @@ class MemoryStore:
                 (frame_id, ts if ts is not None else time.time(), subject, slot, value, confidence))
             return cur.lastrowid
 
+    def add_action(self, kind: str, text: str, ref: str | None = None, ts: float | None = None) -> int:
+        with self._lock, self.conn:
+            return self.conn.execute("INSERT INTO memory_action(ts, kind, text, ref) VALUES (?,?,?,?)",
+                                     (ts or time.time(), kind, text[:1000], ref)).lastrowid
+
     def put_embedding(self, kind: str, item_id: int, ts: float, vec) -> None:
         import numpy as np
         v = np.asarray(vec, dtype=np.float32)
@@ -232,6 +256,13 @@ class MemoryStore:
             " ORDER BY s LIMIT ?", (fts, t0, t1, limit)).fetchall()
         out += [Evidence("frame", r["id"], r["ts"], f'seen: {r["caption"]}', r["image_ref"],
                          -r["s"]) for r in rows]
+        rows = self.conn.execute(
+            "SELECT a.id, a.ts, a.text, a.ref, bm25(action_fts) AS s"
+            " FROM action_fts JOIN memory_action a ON a.id = action_fts.rowid"
+            " WHERE action_fts MATCH ? AND a.ts BETWEEN ? AND ?"
+            " ORDER BY s LIMIT ?", (fts, t0, t1, limit)).fetchall()
+        out += [Evidence("action", r["id"], r["ts"], f'alfred did: {r["text"]}', r["ref"], -r["s"])
+                for r in rows]
         out.sort(key=lambda e: -e.score)
         return out[:limit]
 
@@ -284,6 +315,12 @@ class MemoryStore:
             r = self.conn.execute("SELECT * FROM utterance WHERE id = ?", (item_id,)).fetchone()
             return r and Evidence("utterance", r["id"], r["ts_start"],
                                   f'{r["speaker"]}: {r["text"]}', r["audio_ref"])
+        if kind == "action":
+            r = self.conn.execute("SELECT * FROM memory_action WHERE id = ?", (item_id,)).fetchone()
+            return r and Evidence("action", r["id"], r["ts"], f'alfred did: {r["text"]}', r["ref"])
+        if kind == "fact":
+            r = self.conn.execute("SELECT * FROM fact WHERE id = ? AND active = 1", (item_id,)).fetchone()
+            return r and Evidence("fact", r["id"], r["ts"], f'FACT: {r["text"]}')
         r = self.conn.execute("SELECT * FROM frame WHERE id = ?", (item_id,)).fetchone()
         return r and Evidence("frame", r["id"], r["ts"], f'seen: {r["caption"]}', r["image_ref"])
 
