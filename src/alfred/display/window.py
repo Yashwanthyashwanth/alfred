@@ -110,6 +110,34 @@ def make_handler(state: State, port: int):
     return H
 
 
+def _screen():
+    s = webview.screens[0] if webview.screens else None
+    return (s.width, s.height) if s else (1920, 1080)
+
+
+def bring_to_front(w) -> None:
+    """Show, un-minimise and raise the window above the Alfred app.
+
+    Uses plain Win32 calls (safe from any thread); pywebview's restore()/on_top from the
+    control thread could deadlock the GUI thread."""
+    w.show()
+    try:
+        import win32con
+        import win32gui
+        hwnds = []
+        win32gui.EnumWindows(lambda h, _: hwnds.append(h) if win32gui.GetWindowText(h).startswith(
+            "Alfred Display") else None, None)
+        for h in hwnds:
+            if win32gui.IsIconic(h):
+                win32gui.ShowWindow(h, win32con.SW_RESTORE)
+            # topmost then not-topmost raises it above other windows without pinning it
+            flags = win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_SHOWWINDOW
+            win32gui.SetWindowPos(h, win32con.HWND_TOPMOST, 0, 0, 0, 0, flags)
+            win32gui.SetWindowPos(h, win32con.HWND_NOTOPMOST, 0, 0, 0, 0, flags)
+    except Exception:
+        pass
+
+
 def run_command(state: State, port: int, cmd: dict):
     w = state.window
     a = cmd.get("action")
@@ -117,7 +145,7 @@ def run_command(state: State, port: int, cmd: dict):
         state.allowed = [Path(p).resolve() for p in cmd.get("roots", [])]
         return "ok"
     if a in ("open_url", "show_html", "gallery") and w is not None:
-        w.show()
+        bring_to_front(w)
     if a == "open_url":
         w.load_url(cmd["url"])
         if cmd.get("title"):
@@ -140,6 +168,8 @@ def run_command(state: State, port: int, cmd: dict):
         pid = uuid.uuid4().hex
         state.pages[pid] = GALLERY.format(title=html.escape(cmd.get("title", "Photos")),
                                           items="".join(items), data=json.dumps(data))
+        if cmd.get("open_first"):
+            state.pages[pid] = state.pages[pid].replace("</script>", "showBig(0);</script>")
         w.load_url(f"http://127.0.0.1:{port}/page/{pid}")
         w.set_title(f"Alfred Display - {cmd.get('title', 'Photos')}")
         return f"showing {len(items)} photos"
@@ -159,14 +189,38 @@ def run_command(state: State, port: int, cmd: dict):
         elif op == "minimize":
             w.minimize()
         elif op == "restore":
-            w.show()
-            w.restore()
+            bring_to_front(w)
         elif op == "resize":
             w.resize(int(cmd.get("width", 1100)), int(cmd.get("height", 750)))
         elif op == "move":
             w.move(int(cmd.get("x", 100)), int(cmd.get("y", 100)))
         elif op == "on_top":
             w.on_top = bool(cmd.get("value", True))
+        elif op in ("half", "left_half", "right_half", "top_half", "bottom_half", "center",
+                    "smaller", "bigger"):
+            if state.fullscreen:
+                w.toggle_fullscreen()
+                state.fullscreen = False
+            bring_to_front(w)
+            sw, sh = _screen()
+            if op in ("half", "left_half"):
+                w.resize(sw // 2, sh - 60)
+                w.move(0, 0)
+            elif op == "right_half":
+                w.resize(sw // 2, sh - 60)
+                w.move(sw // 2, 0)
+            elif op == "top_half":
+                w.resize(sw, sh // 2)
+                w.move(0, 0)
+            elif op == "bottom_half":
+                w.resize(sw, sh // 2)
+                w.move(0, sh // 2 - 40)
+            else:
+                f = {"smaller": 0.75, "bigger": 1.3}.get(op, 1.0)
+                nw = max(480, min(sw, int(w.width * f)))
+                nh = max(320, min(sh - 60, int(w.height * f)))
+                w.resize(nw, nh)
+                w.move((sw - nw) // 2, max(0, (sh - nh) // 2 - 30))
         elif op == "hide":
             if state.fullscreen:
                 w.toggle_fullscreen()
@@ -174,7 +228,7 @@ def run_command(state: State, port: int, cmd: dict):
             w.load_html(HOME)   # stops any video/sound
             w.hide()
         elif op == "show":
-            w.show()
+            bring_to_front(w)
         return op
     if a == "js":
         return w.evaluate_js(cmd["code"])

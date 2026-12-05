@@ -27,7 +27,7 @@ OBJECTS = ["person", "cup", "mug", "glass", "bottle", "cell phone", "laptop", "k
            "bag", "backpack", "umbrella", "watch", "plate", "food", "pen", "notebook", "charger",
            "tablet", "camera", "medicine", "water bottle", "cat", "dog"]
 TAGS = ["a person drinking", "a person eating", "a person talking on a phone",
-        "a person on a video call", "a person typing on a laptop", "a person reading",
+        "a person typing on a laptop", "a person reading",
         "a person writing", "a person watching a screen", "a person exercising",
         "a person sitting at a desk looking at the camera", "a person relaxing on a couch",
         "a person sleeping", "a person sitting and talking", "two or more people talking",

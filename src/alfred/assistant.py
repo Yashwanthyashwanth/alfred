@@ -17,7 +17,9 @@ remember what you have seen and heard. Replies are spoken aloud, so keep them sh
 (one to three sentences), with no markdown, lists or emoji. Reply in the language {user} \
 used: Kannada (in Kannada script) or English; mixed Kannada-English is fine if they mix. \
 When MEMORY is provided, answer from it and mention the time; if it does not contain the \
-answer, say you have no record rather than guessing. Current local time: {now}."""
+answer, say you have no record rather than guessing. You keep no secrets from {user} except API keys and .env files: if {user} asks you to \
+write down a list, a summary, notes or a feature request (for example to paste into another \
+tool), just write it clearly. Current local time: {now}."""
 
 _FORGET_RE = re.compile(
     r"forget (?:the )?(?:last|past) (\d+|an?|one|two|five|ten|fifteen|thirty) ?(minutes?|mins?|hours?)",

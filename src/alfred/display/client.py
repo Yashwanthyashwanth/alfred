@@ -21,6 +21,15 @@ DISPLAY_TOOLS = [
      "photos/frames from memory matching a description (e.g. 'mom', 'yesterday evening').",
      {"query": ("STRING", "what to look for; empty = latest photos"),
       "count": ("INTEGER", "how many, default 12")}, []),
+    ("show_file", "Show one specific picture, video or PDF in the display window, by file name or "
+     "path (e.g. '204554.jpg', 'events/204554.jpg', 'C:/Users/me/Pictures/x.png'). Use this whenever "
+     "Yashwanth names a particular file.",
+     {"name": ("STRING", "file name or path; partial names are fine")}, ["name"]),
+    ("display_scroll", "Scroll the page in the display window.",
+     {"direction": ("STRING", "down, up, top or bottom"),
+      "amount": ("INTEGER", "screens to scroll, default 1")}, ["direction"]),
+    ("display_open_link", "Click a link or button on the page in the display window by its visible "
+     "text (e.g. a headline or 'OneIndia').", {"text": ("STRING", "part of the link's text")}, ["text"]),
     ("open_website", "Open a website in the display window.",
      {"url": ("STRING", "full address, e.g. https://www.bbc.com/news")}, ["url"]),
     ("web_search", "Search the web and show the results in the display window.",
@@ -32,8 +41,9 @@ DISPLAY_TOOLS = [
     ("media_control", "Control the video playing in the display window.",
      {"action": ("STRING", "play, pause, mute, unmute, forward, back, or restart")}, ["action"]),
     ("display_window", "Control the display window.",
-     {"action": ("STRING", "fullscreen, exit_fullscreen, maximize, minimize, restore, resize, "
-                           "move, on_top, close"),
+     {"action": ("STRING", "fullscreen, exit_fullscreen, maximize, minimize (hide to taskbar), "
+                           "restore (bring back), half / left_half / right_half / top_half / "
+                           "bottom_half (half the screen), smaller, bigger, center, resize, move, close"),
       "width": ("INTEGER", "for resize"), "height": ("INTEGER", "for resize"),
       "x": ("INTEGER", "for move"), "y": ("INTEGER", "for move")}, ["action"]),
     ("set_volume", "Change the laptop's sound volume.",
@@ -141,6 +151,13 @@ class DisplayClient:
     def ensure(self) -> None:
         if self._alive():
             return
+        if self.proc is not None and self.proc.poll() is None:
+            # window process exists but is busy: wait for it rather than opening a second one
+            for _ in range(50):
+                time.sleep(0.1)
+                if self._alive():
+                    return
+            self.proc.terminate()
         self.port = _free_port()
         self.token = secrets.token_urlsafe(24)
         self.proc = subprocess.Popen([sys.executable, "-m", "alfred.display.window",
@@ -199,6 +216,66 @@ class DisplayClient:
         self.cmd("gallery", items=items, title=title)
         self.on_action(f"showing {len(items)} photos ({query or 'latest'})")
         return f"Showing {len(items)} photos{' matching ' + repr(query) if query else ''} in the display window."
+
+    def _all_roots(self) -> list[Path]:
+        return [r for r in list(self.media_roots) + list(self.extra_roots()) if r.exists()]
+
+    def find_file(self, name: str) -> Path | None:
+        """Exact path, or the newest file under Alfred's folders whose path contains `name`."""
+        p = Path(name).expanduser()
+        if p.is_absolute() and p.is_file():
+            return p
+        parts = [x for x in name.replace("\\", "/").lower().strip("/ ").split("/") if x]
+        if not parts:
+            return None
+        *dirs, base = parts
+        hits = []
+        for root in self._all_roots():
+            for f in root.rglob("*"):
+                rel = f.relative_to(root.parent).as_posix().lower()
+                if f.is_file() and base in f.name.lower() and all(d in rel for d in dirs):
+                    hits.append(f)
+                    if len(hits) > 200:
+                        break
+        return max(hits, key=lambda f: f.stat().st_mtime) if hits else None
+
+    def show_file(self, name: str) -> str:
+        from ..tools.workspace import is_secret_path
+        f = self.find_file(name)
+        if f is None:
+            return f"I couldn't find a file matching {name!r} in my folders."
+        if is_secret_path(f):
+            return "Refused: I never show .env files or other secrets."
+        roots = [str(r) for r in self._all_roots()] + [str(f.parent)]
+        self.cmd("allow", roots=roots)
+        ext = f.suffix.lower()
+        if ext in (".jpg", ".jpeg", ".png", ".avif", ".webp", ".gif", ".bmp"):
+            cap = f"{f.name} · {time.strftime('%d %b %Y %H:%M', time.localtime(f.stat().st_mtime))}"
+            self.cmd("gallery", items=[{"path": str(f), "caption": cap}], title=f.name, open_first=True)
+        else:
+            src = f"http://127.0.0.1:{self.port}/file?t={self.token}&p={quote_plus(str(f))}"
+            self.cmd("open_url", url=src, title=f.name)
+        self.on_action(f"showing {f}")
+        return f"Showing {f.name} ({f}) in the display window."
+
+    def display_scroll(self, direction: str = "down", amount: int = 1) -> str:
+        n = max(1, min(int(amount or 1), 20))
+        js = {"down": f"window.scrollBy(0, innerHeight*0.85*{n})",
+              "up": f"window.scrollBy(0, -innerHeight*0.85*{n})",
+              "top": "window.scrollTo(0, 0)",
+              "bottom": "window.scrollTo(0, document.body.scrollHeight)"}.get(direction.lower(), "")
+        if not js:
+            return f"unknown scroll direction {direction}"
+        self.cmd("js", code=js + "; 'ok'")
+        return f"scrolled {direction}"
+
+    def display_open_link(self, text: str) -> str:
+        code = ("(q=>{q=q.toLowerCase(); const els=[...document.querySelectorAll('a,button,[role=link]')]"
+                ".filter(e=>e.offsetParent!==null && (e.innerText||e.getAttribute('aria-label')||'')"
+                ".toLowerCase().includes(q)); if(!els.length) return 'not found'; els[0].click();"
+                " return (els[0].innerText||'').trim().slice(0,80) || 'clicked';})(" + json.dumps(text) + ")")
+        r = self.cmd("js", code=code)
+        return f"clicked: {r}" if r != "not found" else f"I couldn't find a link with {text!r} on the page."
 
     def open_website(self, url: str) -> str:
         if not re.match(r"https?://", url):

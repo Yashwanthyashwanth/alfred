@@ -28,3 +28,15 @@ def test_find_photos_matches_memory_captions(tmp_path):
     d = DisplayClient(store, [tmp_path / "alfred-photos"])
     items = d._find_photos("photos of mom", 10)
     assert len(items) == 1 and items[0]["path"].endswith("a.avif") and "Mom visited" in items[0]["caption"]
+
+
+def test_find_file_by_name_and_folder(tmp_path):
+    store = MemoryStore(tmp_path / "m.db", tmp_path)
+    ev = tmp_path / "events" / "2026-12-05"
+    ev.mkdir(parents=True)
+    (ev / "204554.jpg").write_bytes(b"x")
+    (ev / "210000.jpg").write_bytes(b"x")
+    d = DisplayClient(store, [tmp_path / "events"])
+    assert d.find_file("events/204554.jpg").name == "204554.jpg"
+    assert d.find_file("204554").name == "204554.jpg"
+    assert d.find_file("nope.jpg") is None
