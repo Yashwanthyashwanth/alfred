@@ -74,11 +74,13 @@ class Picker:
                                         http_options={"timeout": 30_000, "retry_options": {"attempts": 1}})
         return self._client
 
-    def pick(self, query: str, folder: str | None = None, n_candidates: int = 24) -> dict:
-        """{'chosen': [Path], 'confident': bool, 'reason': str}"""
+    def pick(self, query: str, folder: str | None = None, n_candidates: int = 24,
+             exclude: set[str] | None = None) -> dict:
+        """{'chosen': [Path], 'confident': bool, 'reason': str}; `exclude` = paths already shown."""
         if folder:
             self.index.update(limit=500, only=Path(folder))
-        cands = self.index.search(query, k=n_candidates, within=Path(folder) if folder else None)
+        cands = self.index.search(query, k=n_candidates + len(exclude or ()), within=Path(folder) if folder else None)
+        cands = [c for c in cands if c["path"] not in (exclude or set())][:n_candidates]
         if not cands:
             return {"chosen": [], "confident": False, "reason": "no pictures in the folders I can see"}
         paths = [Path(c["path"]) for c in cands]

@@ -21,7 +21,7 @@ DISPLAY_TOOLS = [
      {"query": ("STRING", "what/who to find, e.g. 'my father'; empty = latest"),
       "folder": ("STRING", "optional folder to search"),
       "count": ("INTEGER", "for latest photos, default 12")}, []),
-    ("show_file", "Show a file by name or path (close names are matched).",
+    ("show_file", "Show a file by name, path or number (close names are matched).",
      {"name": ("STRING", "file name or path")}, ["name"]),
     ("display_scroll", "Scroll the page in the display window.",
      {"direction": ("STRING", "down, up, top or bottom"),
@@ -38,7 +38,7 @@ DISPLAY_TOOLS = [
      {"query": ("STRING", "what to play, e.g. 'lofi music' or a video title")}, ["query"]),
     ("media_control", "Control the video playing in the display window.",
      {"action": ("STRING", "play, pause, mute, unmute, forward, back, or restart")}, ["action"]),
-    ("display_window", "Control the display window.",
+    ("display_window", "Control your own display window (no screen sharing needed).",
      {"action": ("STRING", "fullscreen, exit_fullscreen, maximize, minimize (hide to taskbar), "
                            "restore (bring back), half / left_half / right_half / top_half / "
                            "bottom_half (half the screen), smaller, bigger, center, resize, move, close"),
@@ -130,6 +130,7 @@ class DisplayClient:
         self.port = None
         self.token = None
         self.proc: subprocess.Popen | None = None
+        self._shown: dict[str, tuple[float, set[str]]] = {}   # query -> (when, pictures shown)
         self.on_action = lambda text: None
 
     # ---- process ------------------------------------------------------------------------
@@ -211,6 +212,9 @@ class DisplayClient:
     picker = None   # vision.picker.Picker, set by the app
 
     def show_photos(self, query: str = "", count: int = 12, folder: str = "") -> str:
+        m = re.search(r"\d[\d.\s]{3,}\d", query or "")
+        if m:   # a file number was mentioned ("204554", "204.554"): open that file
+            return self.show_file(re.sub(r"\D", "", m.group(0)))
         if query and self.picker is not None:
             return self._pick_and_show(query, folder or None)
         items = self._find_photos(query, max(1, min(int(count or 12), 60)))
@@ -309,10 +313,18 @@ class DisplayClient:
         return f"clicked: {r}" if r != "not found" else f"I couldn't find a link with {text!r} on the page."
 
     def _pick_and_show(self, query: str, folder: str | None) -> str:
-        out = self.picker.pick(query, folder)
+        # asked again for the same thing soon after: they want a different picture
+        key = query.strip().lower()
+        prev_t, prev = self._shown.get(key, (0.0, set()))
+        exclude = prev if time.time() - prev_t < 300 else set()
+        out = self.picker.pick(query, folder, exclude=exclude)
         chosen = out["chosen"]
+        if not chosen and exclude:
+            return (f"I've already shown every picture I found for {query!r}. If you know the file name, "
+                    "I can open it with show_file.")
         if not chosen:
             return f"I couldn't find any pictures for {query!r}: {out['reason']}."
+        self._shown[key] = (time.time(), exclude | {str(p) for p in chosen})
         roots = [str(r) for r in self._all_roots()] + [str(p.parent) for p in chosen]
         self.cmd("allow", roots=roots)
         items = [{"path": str(p), "caption": f"{i + 1}. {p.name}"} for i, p in enumerate(chosen)]

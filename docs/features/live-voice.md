@@ -17,7 +17,7 @@ people it sees, take photos and videos, show things in the display window, work 
 control a shared screen, change volume and brightness. Each action is logged as a memory.
 
 How it works: mic audio (16 kHz PCM) and one frame per second go up a WebSocket; 24 kHz audio comes
-back. Context-window compression and session resumption keep long sessions alive; dropped
+back. Alfred only speaks when spoken to: a reply to nobody (music or TV through the speakers) is not played. If it says it "noted" something without saving it, it is made to save it silently. Context-window compression and session resumption keep long sessions alive; dropped
 connections reconnect (gives up after 5 quick failures). On laptop speakers the mic is ignored while
 Alfred talks (`live.half_duplex`). A wake-word session closes after 30 s of quiet and saves a
 one-line summary of the conversation.

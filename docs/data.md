@@ -19,6 +19,7 @@ features without Yashwanth's explicit yes, and snapshot before any migration.
 | `image_index` | CLIP embedding + face ids per picture file |
 | `embedding` | Legacy single-model vectors (unused by default) |
 | `model_call` | Every model call: tokens, latency, cost, request/response preview |
+| `tool_log` | Every tool call in Live and typed chat, with arguments and result (debugging; not searched) |
 
 Schema changes are additive only (`CREATE ... IF NOT EXISTS`, new columns with defaults).
 

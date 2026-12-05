@@ -17,5 +17,6 @@ How it works: `display/window.py` runs in its own process (pywebview / Edge WebV
 token-protected local control server; `display/client.py` drives it. Files are served only from
 Alfred's folders and shared folders, never secrets. News comes from Google News' RSS feed laid out as
 a page; web search uses DuckDuckGo (Google robot-checks embedded windows). Misheard file names match
-the closest one and Alfred asks. Volume uses pycaw; brightness uses screen-brightness-control
+the closest one and Alfred asks; a number in a photo request ("show 204.554") opens that file. Asking
+for the same pictures again within 5 minutes shows different ones, and says so when there are no more. Volume uses pycaw; brightness uses screen-brightness-control
 (minimum 5%, laptop screen only).

@@ -29,6 +29,8 @@ from ..tools.workspace import TOOLS as WS_TOOLS
 from ..tools.workspace import call_tool
 
 WS_TOOL_NAMES = {name for name, *_ in WS_TOOLS}
+NOTED_RE = re.compile(r"\b(noted|i(?:'ll| will| shall) remember|made a note|i shall note|duly noted|"
+                      r"i(?:'ll| will| shall) keep (?:that|this) in mind)\b", re.IGNORECASE)
 from ..display.client import DISPLAY_PROMPT, DISPLAY_TOOL_NAMES, DISPLAY_TOOLS, call_display_tool  # noqa: E402
 from ..memory.facts import FACT_TOOL_NAMES, FACT_TOOLS  # noqa: E402
 from ..vision.control import MEDIA_PROMPT, MEDIA_TOOL_NAMES, MEDIA_TOOLS  # noqa: E402
@@ -160,6 +162,9 @@ class GeminiLive:
         self.facts = None        # memory.facts.Facts
         self.face_fn = None      # jpeg -> [(person_id, display name, named?)]
         self._in_view: dict[int, float] = {}
+        self._unprompted = False
+        self._tool_turn = False
+        self._fact_saved = False
         self.session_lines: list[str] = []
         self.session_actions: list[str] = []
         self._session_start = time.time()
@@ -450,6 +455,10 @@ class GeminiLive:
                     else:
                         result = f"unknown tool {fc.name}"
                     self._remember_action(fc.name, args, result)
+                    self._log_tool(fc.name, args, result)
+                    self._tool_turn = True
+                    if fc.name == "remember_fact":
+                        self._fact_saved = True
                     responses.append(types.FunctionResponse(id=fc.id, name=fc.name,
                                                             response={"result": result}))
                 await session.send_tool_response(function_responses=responses)
@@ -470,6 +479,9 @@ class GeminiLive:
                     if part.inline_data and part.inline_data.data:
                         if self._silent_turn:
                             continue  # a background visual check: never speak for it
+                        if not self._prompted():
+                            self._unprompted = True
+                            continue  # nobody spoke to Alfred (music, TV, noise): stay quiet
                         if self._awaiting_audio and self._last_heard:
                             self.last_latency = time.time() - self._last_heard
                             self.on_event("latency", self.last_latency)
@@ -478,6 +490,12 @@ class GeminiLive:
                         self._last_activity = self.player.playing_until
             if sc.interrupted:
                 self.player.clear()
+            if (sc.turn_complete or sc.interrupted) and self._unprompted and not self._user_text:
+                self._unprompted = False
+                self._tool_turn = False
+                self._model_text.clear()
+                self._log_tool("(suppressed)", "", "reply with nobody speaking to Alfred was not played")
+                return True
             if (sc.turn_complete or sc.interrupted) and self._silent_turn:
                 self._silent_turn = False
                 if not self._user_text:
@@ -493,8 +511,34 @@ class GeminiLive:
                 if reply:
                     self.out(f"alfred> {reply}{' (interrupted)' if sc.interrupted else ''}")
                     self.on_event("alfred", reply + (" (interrupted)" if sc.interrupted else ""))
+                if reply and NOTED_RE.search(reply) and not self._fact_saved and self.facts is not None:
+                    asyncio.ensure_future(self._make_it_stick(said, reply))
+                self._fact_saved = False
+                self._tool_turn = False
+                self._unprompted = False
                 self._flush_turn()
         return True
+
+    def _prompted(self) -> bool:
+        """Was Alfred spoken to (or did a tool/typed message start this turn)?"""
+        return bool(self._user_text) or self._tool_turn or time.time() - self._last_heard < 8
+
+    async def _make_it_stick(self, said: str, reply: str) -> None:
+        """Alfred said it noted/will remember something but saved nothing: have it save now."""
+        from google.genai import types
+        if self.session is None:
+            return
+        self._silent_turn = True
+        await self.session.send_client_content(turns=types.Content(role="user", parts=[types.Part(
+            text="[system note] You just said you'd remember that, but nothing was saved. Call "
+                 f"remember_fact now with the fact from: \"{said[-300:]}\". Do not speak.")]),
+            turn_complete=True)
+
+    def _log_tool(self, name: str, args, result) -> None:
+        try:
+            self.alfred.store.log_tool(name, str(args), str(result))
+        except Exception:
+            pass
 
     async def note(self, text: str) -> None:
         """Tell the model something without it being a user turn (e.g. 'now seeing the screen')."""

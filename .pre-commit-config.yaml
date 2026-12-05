@@ -15,12 +15,12 @@ repos:
     hooks:
       - id: no-env-file
         name: never commit .env
-        entry: python -c "import sys; bad=[f for f in sys.argv[1:] if f.replace('\\','/').split('/')[-1]=='.env']; sys.exit(1 if bad else 0)"
-        language: system
+        entry: python scripts/no_env_file.py
+        language: python
         pass_filenames: true
       - id: config-documented
         name: config keys documented
         entry: python scripts/check_config_docs.py
-        language: system
+        language: python
         pass_filenames: false
         files: ^(config\.example\.toml|docs/configuration\.md)$

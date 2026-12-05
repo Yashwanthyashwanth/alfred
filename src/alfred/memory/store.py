@@ -108,6 +108,16 @@ CREATE TABLE IF NOT EXISTS memory_action (
     ref TEXT                         -- file or URL it involved
 );
 CREATE INDEX IF NOT EXISTS memory_action_ts ON memory_action(ts);
+
+-- every tool call in Live / typed chat, including quiet ones (for debugging, not searched)
+CREATE TABLE IF NOT EXISTS tool_log (
+    id INTEGER PRIMARY KEY,
+    ts REAL NOT NULL,
+    tool TEXT NOT NULL,
+    args TEXT,
+    result TEXT
+);
+CREATE INDEX IF NOT EXISTS tool_log_ts ON tool_log(ts);
 CREATE VIRTUAL TABLE IF NOT EXISTS action_fts USING fts5(
     text, content='memory_action', content_rowid='id', tokenize='unicode61 remove_diacritics 0'
 );
@@ -206,6 +216,11 @@ class MemoryStore:
                 " VALUES (?,?,?,?,?,?)",
                 (frame_id, ts if ts is not None else time.time(), subject, slot, value, confidence))
             return cur.lastrowid
+
+    def log_tool(self, tool: str, args: str, result: str) -> None:
+        with self._lock, self.conn:
+            self.conn.execute("INSERT INTO tool_log(ts, tool, args, result) VALUES (?,?,?,?)",
+                              (time.time(), tool, args[:1000], result[:1000]))
 
     def add_action(self, kind: str, text: str, ref: str | None = None, ts: float | None = None) -> int:
         with self._lock, self.conn:

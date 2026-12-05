@@ -26,7 +26,8 @@ def main() -> int:
         # documented either as the full key or as part of a "section.a / b / c" row
         if f"`{k}`" in doc:
             continue
-        rows = [line for line in doc.splitlines() if f"`{section}." in line and (f"`{name}`" in line or f".{name}`" in line or f"/ {name}" in line or f"/ `{name}`" in line)]
+        forms = (f"`{name}`", f".{name}`", f"/ {name}", f"/ `{name}`")
+        rows = [line for line in doc.splitlines() if f"`{section}." in line and any(f in line for f in forms)]
         if not rows:
             missing.append(k)
     if missing:
