@@ -27,7 +27,7 @@ voice = [
 ]
 # Webcam capture and keyframe storage
 vision = [
-    "opencv-python>=4.10",
+    "opencv-python>=4.10,<5",   # OpenCV 5 dropped cv2.CascadeClassifier (face check)
     "pillow>=11.3",          # 11.3+ ships AVIF support in its wheels
 ]
 # Dense (semantic) memory search; multilingual, covers Kannada
@@ -43,7 +43,7 @@ claude = [
     "anthropic>=0.40",
 ]
 all = ["alfred[voice,vision,embeddings,claude]"]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "tzdata; sys_platform == 'win32'"]   # Windows has no IANA tz database
 
 [project.scripts]
 alfred = "alfred.cli:main"
