@@ -60,6 +60,13 @@ class AppState:
         v = self.cfg.section("vision")
         self.camera = CameraFeed(int(v.get("camera_index", 0)), int(v.get("width", 1280)),
                                  int(v.get("height", 720)))
+        from ..vision.control import MediaControl
+        from ..vision.history import FrameHistory
+        self.history = FrameHistory(self.alfred.store, self.cfg.data_dir, self.camera.frame,
+                                    change_threshold=float(self.cfg.get("history.change_threshold", 0.04)),
+                                    heartbeat_s=float(self.cfg.get("history.heartbeat_s", 600)))
+        self.media = MediaControl(self.cfg, self.alfred.store, self.camera, self.history,
+                                  on_action=lambda text: self.actions.append(text))
         self.live = None
         self.live_task: asyncio.Task | None = None
         self.hist = {k: deque(maxlen=HISTORY) for k in ("t", "cpu", "ram", "gpu", "vram")}
@@ -142,12 +149,51 @@ def build(state: AppState) -> None:
                         cam_switch = ui.switch("On", value=False)
                 cam_img = ui.interactive_image().classes("w-full rounded-lg bg-black min-h-[240px]")
                 cam_note = ui.label("Camera is off. Turn it on to see yourself.").classes("spec")
+                with ui.row().classes("w-full items-center gap-2"):
+                    async def photo():
+                        msg = await run.io_bound(state.media.take_photo, "")
+                        ui.notify(msg, type="positive" if "saved" in msg else "warning")
+                    ui.button("Take photo", icon="photo_camera", on_click=photo).props("outline dense")
+
+                    async def record():
+                        rec = state.media.recorder
+                        if rec and rec.recording:
+                            msg = await run.io_bound(state.media.stop_recording)
+                        else:
+                            msg = await run.io_bound(state.media.start_recording)
+                        ui.notify(msg, type="positive")
+                    rec_btn = ui.button("Record video", icon="fiber_manual_record", on_click=record
+                                        ).props("outline dense color=red")
+                hist_note = ui.label("").classes("spec")
+
+                def refresh_media():
+                    # camera history runs whenever the camera is on
+                    if state.camera.running and not state.history.running:
+                        state.history.start()
+                    elif not state.camera.running and state.history.running:
+                        state.history.stop()
+                    rec = state.media.recorder
+                    if rec and rec.recording:
+                        s = int(rec.seconds)
+                        rec_btn.set_text(f"Stop recording {s // 60}:{s % 60:02d}")
+                    elif rec_btn.text != "Record video":
+                        rec_btn.set_text("Record video")
+                    h = state.history.stats
+                    if h.seen:
+                        saved = (1 - h.bytes_kept / max(h.raw_bytes_seen, 1)) * 100
+                        hist_note.set_text(
+                            f"Camera history: looked at {h.seen} frames, kept {h.kept} "
+                            f"({h.bytes_kept / 1e6:.1f} MB, full quality), dropped {h.dropped} "
+                            f"repeats; {saved:.1f}% less space than raw.")
+                ui.timer(1.0, refresh_media)
 
                 def toggle_cam(e):
                     if e.value:
                         state.camera.start()
                         cam_note.set_text("Starting camera...")
                     else:
+                        if state.media.recorder and state.media.recorder.recording:
+                            state.media.stop_recording()
                         state.camera.stop()
                         cam_img.set_source("")
                         cam_note.set_text("Camera is off.")
@@ -230,7 +276,7 @@ def build(state: AppState) -> None:
                         state.alfred.store, state.cfg.data_dir, state.camera.frame, judge,
                         user=state.cfg.get("general.user_name", "the user"),
                         on_event=lambda ev: state.new_events.append(ev),
-                        usage=state.alfred.usage)
+                        usage=state.alfred.usage, history=state.history)
                     state.watcher.carry_over(old)
                     state.watcher.start()
                 ev_switch.on_value_change(toggle_events)
@@ -541,13 +587,14 @@ def build(state: AppState) -> None:
                                     return
                                 add_msg("user", text)
                                 t0 = time.perf_counter()
-                                if state.workspace is not None and state.alfred.brains.active == "gemini":
+                                if state.alfred.brains.active == "gemini":
                                     from ..tools.agent import ToolChat
                                     try:
                                         if state.toolchat is None:
                                             state.toolchat = ToolChat(
                                                 state.alfred, state.workspace,
-                                                on_tool=lambda s: add_msg("tool", s))
+                                                on_tool=lambda s: add_msg("tool", s),
+                                                media=state.media)
                                         reply = await state.toolchat.ask(text)
                                     except Exception as e:
                                         reply = f"(error: {e})"
@@ -602,6 +649,8 @@ def build(state: AppState) -> None:
                             state.live.half_duplex = not phones.value
                             state.live.controller = state.controller
                             state.live.workspace = state.workspace
+                            state.live.history = state.history
+                            state.live.media = state.media
 
                             def on_live_event(ev):
                                 state.live_events.appendleft(ev)
@@ -749,7 +798,12 @@ def main(native: bool = True, port: int = 8765, show: bool = True) -> None:
     def root():
         build(state)
 
-    app.on_shutdown(state.camera.stop)
+    def shutdown():
+        if state.media.recorder and state.media.recorder.recording:
+            state.media.stop_recording()   # finish the MP4 properly
+        state.history.stop()
+        state.camera.stop()
+    app.on_shutdown(shutdown)
     ui.run(root, title="Alfred", native=native, window_size=(1500, 950) if native else None,
            reload=False, port=port, dark=True, show_welcome_message=False,
            show=show and not native, favicon="🎩")

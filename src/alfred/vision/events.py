@@ -120,10 +120,25 @@ class WatchStats:
 
 def save_event(store, data_dir: Path, jpeg: bytes | None, title: str, details: str = "",
                source: str = "camera", people: str = "", ts: float | None = None,
-               side: int = 320, quality: int = 55) -> Event:
-    """Save a small copy of `jpeg` under data/events and log it in memory."""
+               side: int = 320, quality: int = 55, history=None) -> Event:
+    """Log an event. With a camera `history`, the frame is kept at full quality (AVIF) and a
+    small preview is written for the app; otherwise a small copy of `jpeg` is saved."""
     import cv2
     now = ts or time.time()
+    caption = f"event: {title}. {details}".strip()
+    if history is not None:
+        frame = None
+        if source != "camera" and jpeg:
+            frame = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+        kept = history.keep_now(source if source != "camera" else "event", caption, frame)
+        if kept:
+            fid, full, frame = kept
+            from .history import write_thumb
+            thumb = write_thumb(frame, Path(data_dir) / "thumbs" / (full.stem + ".jpg"), side)
+            store.add_observation("event", caption[len("event: "):], ts=now, frame_id=fid)
+            if people:
+                store.add_observation("people", people, ts=now, frame_id=fid)
+            return Event(now, title, details, thumb, fid)
     path = None
     fid = None
     if jpeg:
@@ -200,7 +215,7 @@ class Judge:
 class EventWatcher:
     def __init__(self, store, data_dir: Path, frame_source, judge: Judge, user: str = "the user",
                  interval_s: float = 0.5, photo_side: int = 320, photo_quality: int = 55,
-                 gate: SceneGate | None = None, on_event=None, usage=None):
+                 gate: SceneGate | None = None, on_event=None, usage=None, history=None):
         self.store = store
         self.data_dir = Path(data_dir)
         self.frame_source = frame_source   # () -> BGR ndarray or None
@@ -212,6 +227,7 @@ class EventWatcher:
         self.gate = gate or SceneGate()
         self.on_event = on_event or (lambda ev: None)
         self.usage = usage   # usage.UsageLog, optional
+        self.history = history   # vision.history.FrameHistory, optional
         self.prev = "nothing recorded yet"
         self.stats = WatchStats()
         self.events: deque[Event] = deque(maxlen=50)
@@ -274,15 +290,21 @@ class EventWatcher:
         if not (verdict.get("significant") or first):
             return None
         self.prev = activity
-        jpg = self._encode(frame, self.photo_side, self.photo_quality)
-        rel = Path("events") / time.strftime("%Y-%m-%d", time.localtime(now)) / \
-            time.strftime("%H%M%S.jpg", time.localtime(now))
-        path = self.data_dir / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(jpg)
         people = verdict.get("people")
-        fid = self.store.add_frame(rel.as_posix(), ts=now, caption=f"event: {activity}",
-                                   person_present=bool(people) if people is not None else None)
+        if self.history is not None:   # full-quality frame in the history, small preview for the app
+            from .history import write_thumb
+            fid, full, _ = self.history.keep_now("event", f"event: {activity}", frame)
+            path = write_thumb(frame, self.data_dir / "thumbs" / (full.stem + ".jpg"), self.photo_side)
+            jpg = full.read_bytes()
+        else:
+            jpg = self._encode(frame, self.photo_side, self.photo_quality)
+            rel = Path("events") / time.strftime("%Y-%m-%d", time.localtime(now)) / \
+                time.strftime("%H%M%S.jpg", time.localtime(now))
+            path = self.data_dir / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(jpg)
+            fid = self.store.add_frame(rel.as_posix(), ts=now, caption=f"event: {activity}",
+                                       person_present=bool(people) if people is not None else None)
         self.store.add_observation("activity", activity, ts=now, frame_id=fid)
         holding = str(verdict.get("holding", "")).strip()
         if holding and not re.fullmatch(r"(none|nothing|n/?a|null)\.?", holding, re.I):

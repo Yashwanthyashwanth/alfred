@@ -90,6 +90,18 @@ ask_before_run = true
 # built-in rule that .env files are never shown).
 blocked_titles = ["api key", "password"]
 
+[history]
+# Camera history: a frame is looked at every second while the camera is on; only frames where
+# the scene settled into something new (plus one per 30 s of activity and a heartbeat) are kept,
+# at full resolution as AVIF (near-original quality, ~30-50 KB each).
+change_threshold = 0.06
+heartbeat_s = 600
+
+[media]
+# Leave empty for Pictures\alfred-photos and Videos\alfred-video-recording.
+photos_dir = ""
+videos_dir = ""
+
 [events]
 # Event diary: which vision model judges whether a camera change is significant.
 model = "gemini:gemini-3.5-flash-lite"   # or "ollama:qwen3-vl:4b-instruct" to stay local

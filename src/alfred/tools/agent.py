@@ -24,7 +24,8 @@ def _declarations(types):
         parameters=types.Schema(type="OBJECT", properties={
             "query": types.Schema(type="STRING", description="what to look for")},
             required=["query"]))]
-    for name, desc, props, req in TOOLS:
+    from ..vision.control import MEDIA_TOOLS
+    for name, desc, props, req in TOOLS + MEDIA_TOOLS:
         decls.append(types.FunctionDeclaration(
             name=name, description=desc,
             parameters=types.Schema(type="OBJECT", properties={
@@ -34,11 +35,12 @@ def _declarations(types):
 
 
 class ToolChat:
-    def __init__(self, alfred, workspace, on_tool=lambda text: None):
+    def __init__(self, alfred, workspace, on_tool=lambda text: None, media=None):
         from google import genai
         self.alfred = alfred
         self.workspace = workspace
         self.on_tool = on_tool
+        self.media = media
         cfg = alfred.cfg
         self.model = cfg.get("brain.gemini.model", "gemini-3.8-flash")
         # tried in order when a model is overloaded (503) or rate-limited (429)
@@ -102,7 +104,12 @@ class ToolChat:
             for fc in calls:
                 args = dict(fc.args or {})
                 self.on_tool(f"{fc.name} {args.get('path') or args.get('command') or args.get('query') or ''}")
-                if fc.name == "memory_search":
+                from ..vision.control import MEDIA_TOOL_NAMES
+                if fc.name in MEDIA_TOOL_NAMES:
+                    import asyncio as _a
+                    result = (await _a.to_thread(getattr(self.media, fc.name), **args)
+                              if self.media else "The camera isn't available.")
+                elif fc.name == "memory_search":
                     evs = self.alfred.retriever.search(args.get("query", ""), top_k=8)
                     result = format_evidence(evs) or "No matching memories."
                 else:

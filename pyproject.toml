@@ -53,6 +53,7 @@ app = [
     "mss>=9.0",
     "pywin32>=306; sys_platform == 'win32'",
     "pyautogui>=0.9.54",
+    "imageio-ffmpeg>=0.5",       # bundled ffmpeg: H.264 + sound for video recordings
 ]
 claude = [
     "anthropic>=0.40",

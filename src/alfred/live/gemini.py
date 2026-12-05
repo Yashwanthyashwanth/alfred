@@ -27,6 +27,7 @@ from ..tools.workspace import TOOLS as WS_TOOLS
 from ..tools.workspace import call_tool
 
 WS_TOOL_NAMES = {name for name, *_ in WS_TOOLS}
+from ..vision.control import MEDIA_PROMPT, MEDIA_TOOL_NAMES, MEDIA_TOOLS  # noqa: E402
 
 MIC_RATE = 16000
 OUT_RATE = 24000
@@ -144,6 +145,8 @@ class GeminiLive:
         self.workspace = None    # tools.workspace.Workspace when folders are shared
         self.record_events = bool(self.cfg.get("live.record_events", True))
         self.event_sink = None   # callable(Event) for the UI; events are stored either way
+        self.history = None      # vision.history.FrameHistory (full-quality event frames)
+        self.media = None        # vision.control.MediaControl (photos, recordings)
         self.events: list = []
         self._last_jpeg: bytes | None = None
         self._source = "camera"
@@ -180,7 +183,8 @@ class GeminiLive:
         system = PERSONA.format(user=user, now=now) + LIVE_EXTRA.format(
             user=user, camera=CAMERA_NOTE.format(user=user) if self.camera else "") \
             + SCREEN_EXTRA.format(user=user) + WS_PROMPT.format(user=user) \
-            + (EVENT_PROMPT.format(user=user) if self.record_events else "")
+            + (EVENT_PROMPT.format(user=user) if self.record_events else "") \
+            + MEDIA_PROMPT.format(user=user)
         speech = types.SpeechConfig(
             voice_config=types.VoiceConfig(
                 prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=self.voice)),
@@ -199,7 +203,7 @@ class GeminiLive:
                     k: types.Schema(type=typ, description=d) for k, (typ, d) in props.items()},
                     required=req))
             for name, desc, props, req in CONTROL_TOOLS + WS_TOOLS
-            + ([EVENT_TOOL] if self.record_events else [])])
+            + ([EVENT_TOOL] if self.record_events else []) + MEDIA_TOOLS])
         return types.LiveConnectConfig(
             response_modalities=["AUDIO"],
             system_instruction=system,
@@ -291,7 +295,7 @@ class GeminiLive:
         title = str(args.get("title", "")).strip() or "event"
         ev = save_event(self.alfred.store, self.cfg.data_dir, self._last_jpeg, title,
                         str(args.get("details", "")).strip(), self._source,
-                        str(args.get("people", "")).strip())
+                        str(args.get("people", "")).strip(), history=self.history)
         self.events.append(ev)
         if self.event_sink:
             try:
@@ -358,6 +362,12 @@ class GeminiLive:
                         self.out(f"  [memory_search: {q}]")
                         self.on_event("tool", q)
                         result = await asyncio.to_thread(self._memory_search, q)
+                    elif fc.name in MEDIA_TOOL_NAMES:
+                        if self.media is None:
+                            result = "The camera isn't available in this session."
+                        else:
+                            result = await asyncio.to_thread(getattr(self.media, fc.name), **args)
+                        self.on_event("tool", f"📷 {result}")
                     elif fc.name == "record_event":
                         result = await asyncio.to_thread(self._record_event, args)
                         self.on_event("tool", f"📸 diary: {args.get('title', '')}")
