@@ -34,6 +34,11 @@ BRAIN_MODELS = {
     "claude": ["claude-haiku-5-5", "claude-sonnet-5-5"],
 }
 HISTORY = 60  # seconds of resource history in the charts
+EVENT_MODELS = {
+    "gemini:gemini-3.5-flash-lite": "Gemini 3.5 Flash-Lite (fast, cloud)",
+    "gemini:gemini-3.8-flash": "Gemini 3.8 Flash (smarter, cloud)",
+    "ollama:qwen3-vl:4b-instruct": "Qwen3-VL 4B (local, slower)",
+}
 
 CSS = """
 body { background: #0f1115; }
@@ -41,6 +46,8 @@ body { background: #0f1115; }
 .metric-label { color: #8b93a7; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; }
 .metric-value { color: #e8ebf2; font-size: 20px; font-weight: 600; }
 .spec { color: #c3c9d6; font-size: 13px; }
+.q-message-text, .q-message-text-content, .q-message-text-content div { user-select: text !important; }
+.copy-btn { opacity: .55; } .copy-btn:hover { opacity: 1; }
 """
 
 
@@ -58,6 +65,24 @@ class AppState:
         self.hist = {k: deque(maxlen=HISTORY) for k in ("t", "cpu", "ram", "gpu", "vram")}
         self.latencies: deque[float] = deque(maxlen=20)
         self.chat_ms: float | None = None
+        self.watcher = None
+        self.new_events: list = []
+        self.share = None
+        self.controller = None
+        self.actions: list[str] = []
+        import re as _re
+        extra = self.cfg.get("screen.blocked_titles", ["api key", "password"])
+        self._blocked_re = _re.compile("|".join(_re.escape(p) for p in extra), _re.I) if extra else None
+
+    def blocked_title(self, title: str) -> bool:
+        """Windows the user never wants shared, beyond the built-in .env rule."""
+        return bool(self._blocked_re and self._blocked_re.search(title or ""))
+
+    def visual_jpeg(self, see_camera: bool) -> bytes | None:
+        """What Alfred sees in Live: the shared screen if any, else the webcam."""
+        if self.share is not None:
+            return self.share.jpeg(max_side=1280, quality=70)
+        return self.camera.jpeg(768, 80) if see_camera else None
 
     def reload(self, cfg):
         self.cfg = cfg
@@ -139,6 +164,176 @@ def build(state: AppState) -> None:
                                           if sending else "Preview only. Alfred sees it when Live "
                                           "is running with 'Let Alfred see' on.")
                 ui.timer(1 / 8, refresh_cam)
+
+
+            # ---------------------------------------------------- events
+            with ui.card().classes("alfred-card w-full"):
+                with ui.row().classes("w-full items-center justify-between"):
+                    ui.label("Event diary").classes("text-lg font-medium")
+                    ev_switch = ui.switch("Watch for events", value=False)
+                ui.label("Keeps a small photo only when what you're doing changes (started "
+                         "drinking, took a call, someone came in). Static periods and small "
+                         "movements cost nothing.").classes("spec")
+                ev_model = ui.select(EVENT_MODELS, value=state.cfg.get("events.model",
+                                     "gemini:gemini-3.5-flash-lite"),
+                                     label="Judge model").classes("w-80")
+                ev_stats = ui.label("").classes("spec")
+                ev_row = ui.row().classes("w-full gap-2 no-wrap overflow-x-auto")
+
+                def draw_events():
+                    ev_row.clear()
+                    w = state.watcher
+                    if not w:
+                        return
+                    with ev_row:
+                        for ev in list(w.events)[:12]:
+                            with ui.column().classes("gap-0 shrink-0 w-[150px]"):
+                                ui.image(str(ev.image)).classes("w-[150px] rounded")
+                                ui.label(time.strftime("%H:%M:%S", time.localtime(ev.ts))
+                                         ).classes("metric-label")
+                                ui.label(ev.activity).classes("spec leading-tight")
+
+                def toggle_events(e):
+                    from ..vision.events import EventWatcher, Judge
+                    if not e.value:
+                        if state.watcher:
+                            state.watcher.stop()
+                        ev_stats.set_text("Stopped.")
+                        return
+                    try:
+                        judge = Judge(ev_model.value)
+                    except Exception as err:
+                        ui.notify(str(err), type="negative")
+                        ev_switch.value = False
+                        return
+                    if not state.camera.running:
+                        state.camera.start()
+                        cam_switch.value = True
+                    state.watcher = EventWatcher(
+                        state.alfred.store, state.cfg.data_dir, state.camera.frame, judge,
+                        user=state.cfg.get("general.user_name", "the user"),
+                        on_event=lambda ev: state.new_events.append(ev))
+                    state.watcher.start()
+                ev_switch.on_value_change(toggle_events)
+
+                def refresh_events():
+                    w = state.watcher
+                    if w and w.running:
+                        s = w.stats
+                        judge = f", last judge {s.last_judge_s:.1f} s" if s.last_judge_s else ""
+                        err = f"  ⚠ {s.errors[-1]}" if s.errors else ""
+                        ev_stats.set_text(f"Looked at {s.looked} frames, judged {s.judged}, kept "
+                                          f"{s.saved} photos ({s.bytes_saved / 1024:.0f} KB){judge}.{err}")
+                    if state.new_events:
+                        state.new_events.clear()
+                        draw_events()
+                ui.timer(1.0, refresh_events)
+
+            # ---------------------------------------------------- screen
+            with ui.card().classes("alfred-card w-full") as share_card:
+                with ui.row().classes("w-full items-center justify-between"):
+                    ui.label("Screen handover").classes("text-lg font-medium")
+                    share_btn = ui.button("Share with Alfred", icon="screen_share").props("outline")
+                share_note = ui.label("Not sharing. Alfred can't see your screen.").classes("spec")
+                share_img = ui.interactive_image().classes("w-full rounded-lg bg-black")
+                share_img.set_visibility(False)
+                with ui.row().classes("w-full items-center gap-3"):
+                    control_sw = ui.switch("Let Alfred control mouse & keyboard", value=False)
+                    control_sw.disable()
+                ui.label("Emergency stop: slam the mouse into the top-left corner of the screen, "
+                         "or switch control off. Windows showing a .env file are never shared.",
+                         ).classes("spec")
+
+                async def pick_window():
+                    from .screen import ScreenShare, list_windows
+                    if state.share:
+                        stop_share()
+                        return
+                    wins = await run.io_bound(list_windows)
+                    with share_card, ui.dialog() as dlg, ui.card().classes("alfred-card min-w-[520px]"):
+                        ui.label("What should Alfred see?").classes("text-lg font-medium")
+                        ui.label("Asked every time you share.").classes("spec")
+                        choice = {"v": None}
+                        with ui.column().classes("w-full gap-1 max-h-[60vh] overflow-y-auto"):
+                            ui.button("Entire screen", icon="desktop_windows",
+                                      on_click=lambda: (choice.update(v=(None, "Entire screen")),
+                                                        dlg.submit(True))
+                                      ).props("flat align=left").classes("w-full")
+                            for w in wins:
+                                if w.blocked or state.blocked_title(w.title):
+                                    ui.button(f"🔒 {w.title}  (never shared)", icon="block"
+                                              ).props("flat disable align=left").classes("w-full")
+                                else:
+                                    ui.button(w.title, icon="web_asset",
+                                              on_click=lambda w=w: (choice.update(v=(w.hwnd, w.title)),
+                                                                    dlg.submit(True))
+                                              ).props("flat no-caps align=left").classes("w-full")
+                        ui.button("Cancel", on_click=lambda: dlg.submit(False)).props("flat")
+                    ok = await dlg
+                    if not ok or not choice["v"]:
+                        return
+                    hwnd, title = choice["v"]
+                    try:
+                        state.share = ScreenShare(hwnd, title, extra_blocked=state.blocked_title)
+                    except PermissionError as err:
+                        ui.notify(str(err), type="negative")
+                        return
+                    from .screen import Controller
+                    state.controller = Controller(state.share)
+                    state.controller.on_action = lambda text: state.actions.append(text)
+                    if state.live:
+                        state.live.controller = state.controller
+                        await state.live.note(f"You are now seeing {title!r} instead of the webcam.")
+                    share_btn.set_text("Stop sharing")
+                    share_btn.props("color=negative")
+                    share_img.set_visibility(True)
+                    control_sw.enable()
+                share_btn.on_click(pick_window)
+
+                def stop_share():
+                    state.share = None
+                    state.controller = None
+                    if state.live:
+                        state.live.controller = None
+                    control_sw.value = False
+                    control_sw.disable()
+                    share_btn.set_text("Share with Alfred")
+                    share_btn.props("color=primary")
+                    share_img.set_visibility(False)
+                    share_note.set_text("Not sharing. Alfred can't see your screen.")
+
+                async def on_control(e):
+                    if not state.controller:
+                        return
+                    if e.value and not state.controller.enabled:
+                        with share_card, ui.dialog() as dlg, ui.card().classes("alfred-card"):
+                            ui.label("Let Alfred move the mouse and type?").classes("text-lg")
+                            ui.label("It will click and type in the shared "
+                                     f"{'screen' if state.share.hwnd is None else 'window'} when "
+                                     "you ask it to. Stop any time by switching this off or "
+                                     "moving the mouse to the top-left corner.").classes("spec")
+                            with ui.row():
+                                ui.button("Allow", on_click=lambda: dlg.submit(True)).props("color=primary")
+                                ui.button("Cancel", on_click=lambda: dlg.submit(False)).props("flat")
+                        if not await dlg:
+                            control_sw.value = False
+                            return
+                    state.controller.enabled = bool(e.value)
+                control_sw.on_value_change(on_control)
+
+                def refresh_share():
+                    if not state.share:
+                        return
+                    jpg = state.share.jpeg(max_side=640, quality=50)
+                    if jpg:
+                        share_img.set_source("data:image/jpeg;base64," + base64.b64encode(jpg).decode())
+                        mode = "controls" if state.controller and state.controller.enabled else "sees"
+                        share_note.set_text(f"Alfred {mode}: {state.share.title}"
+                                            + ("" if state.live else " (start Live voice to talk about it)"))
+                    else:
+                        share_note.set_text(state.share.hidden_reason or "nothing to show")
+                        share_img.set_source("")
+                ui.timer(1.0, refresh_share)
 
             # ---------------------------------------------------- laptop
             with ui.card().classes("alfred-card w-full"):
@@ -267,11 +462,24 @@ def build(state: AppState) -> None:
                             with log_col:
                                 if who == "tool":
                                     ui.label(f"🔎 searched memory: {text}").classes("spec italic")
+                                elif who == "action":
+                                    ui.label(f"🖱 {text}").classes("spec italic")
                                 else:
-                                    ui.chat_message(text, name="You" if who == "user" else "Alfred",
-                                                    sent=(who == "user"),
-                                                    stamp=time.strftime("%H:%M"))
+                                    sent = who == "user"
+                                    with ui.row().classes("w-full items-end gap-0 no-wrap "
+                                                          + ("justify-end" if sent else "")):
+                                        ui.chat_message(text, name="You" if sent else "Alfred",
+                                                        sent=sent, stamp=time.strftime("%H:%M"))
+                                        ui.button(icon="content_copy",
+                                                  on_click=lambda t=text: (ui.clipboard.write(t),
+                                                                           ui.notify("Copied", timeout=800))
+                                                  ).props("flat round dense size=sm").classes("copy-btn")
                             log_area.scroll_to(percent=1.0)
+
+                        def drain_actions():
+                            while state.actions:
+                                add_msg("action", state.actions.pop(0))
+                        ui.timer(0.5, drain_actions)
 
                         with ui.row().classes("w-full items-center no-wrap"):
                             box = ui.input(placeholder="Type to Alfred (goes to Live if it's on, "
@@ -309,6 +517,8 @@ def build(state: AppState) -> None:
                             ui.button(icon="send", on_click=send).props("flat round")
 
                         def on_event(kind, data):
+                            if kind == "action":
+                                return  # shown from the controller's own log
                             if kind in ("user", "alfred", "tool"):
                                 add_msg(kind, data)
                             elif kind == "latency":
@@ -329,13 +539,15 @@ def build(state: AppState) -> None:
                             try:
                                 state.live = GeminiLive(
                                     state.alfred, camera=see.value, out=lambda s: None,
-                                    frame_source=lambda: state.camera.jpeg(768, 80),
+                                    frame_source=lambda: state.visual_jpeg(see.value),
                                     on_event=on_event)
                             except Exception as e:
                                 ui.notify(f"Can't start Live: {e}", type="negative", timeout=8000)
                                 return
                             state.live.muted = mute.value
                             state.live.half_duplex = not phones.value
+                            state.live.controller = state.controller
+                            state.live.camera = True  # always stream: camera or shared screen
                             live_btn.set_text("Stop Live voice")
                             live_btn.props("color=negative")
                             live_chip.set_text(f"Live: {state.live.model}")
@@ -467,7 +679,7 @@ def build_models_tab(state: AppState, brain_chip) -> None:
     ui.button("Save", icon="save", on_click=save).props("color=primary").classes("mt-4")
 
 
-def main(native: bool = True, port: int = 8765) -> None:
+def main(native: bool = True, port: int = 8765, show: bool = True) -> None:
     state = AppState()
 
     def root():
@@ -476,4 +688,4 @@ def main(native: bool = True, port: int = 8765) -> None:
     app.on_shutdown(state.camera.stop)
     ui.run(root, title="Alfred", native=native, window_size=(1500, 950) if native else None,
            reload=False, port=port, dark=True, show_welcome_message=False,
-           show=not native, favicon="🎩")
+           show=show and not native, favicon="🎩")

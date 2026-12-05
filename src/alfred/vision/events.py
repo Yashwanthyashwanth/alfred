@@ -1,0 +1,239 @@
+"""Event watcher: keep a small photo only when something meaningful changes in front of the camera.
+
+Two stages, so the expensive one runs rarely:
+
+1. A cheap local gate on a tiny blurred grayscale frame (64x36). Static periods cost nothing.
+   Fidgeting and small body movements don't count either: the gate fires only when the
+   scene has *settled into a new state* that differs from the last recorded state (several
+   consecutive frames agree with each other, but not with the baseline). Leaning over and
+   coming back never fires; picking up a cup and drinking does.
+2. A vision model looks at the candidate and the previous activity and decides whether it
+   is a significant change (started drinking, on a phone call, someone arrived, left the
+   desk). Only then is a compressed low-res JPEG saved and logged into memory.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+import threading
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+PROMPT = """You watch a home webcam for {user}'s personal assistant and keep a visual diary of \
+meaningful moments. Previous recorded state: "{prev}".
+
+Look at the new frame. Describe the current state briefly, then decide whether it is a \
+SIGNIFICANT change from the previous state. Significant: a new activity (started drinking or \
+eating, started a phone call, started reading, began working on the laptop, stood up and left, \
+came back), a new object being used, a person arriving or leaving, lights turned on or off, \
+clothes changed. NOT significant: small body movements, posture shifts, head turns, gestures, \
+lighting flicker, the same activity continuing.
+
+Return JSON: {{"activity": "...", "people": <int>, "holding": "... or none", \
+"significant": true|false, "reason": "..."}}"""
+
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        "activity": {"type": "string"},
+        "people": {"type": "integer"},
+        "holding": {"type": "string"},
+        "significant": {"type": "boolean"},
+        "reason": {"type": "string"},
+    },
+    "required": ["activity", "people", "holding", "significant", "reason"],
+}
+
+
+def _tiny(frame_bgr) -> np.ndarray:
+    import cv2
+    g = cv2.cvtColor(cv2.resize(frame_bgr, (64, 36), interpolation=cv2.INTER_AREA),
+                     cv2.COLOR_BGR2GRAY)
+    return cv2.GaussianBlur(g, (5, 5), 0).astype(np.int16)
+
+
+def change(a: np.ndarray, b: np.ndarray, pixel_delta: int = 22) -> float:
+    """Fraction of tiny-frame pixels that changed noticeably (lighting-normalised)."""
+    a = a - a.mean()
+    b = b - b.mean()
+    return float((np.abs(a - b) > pixel_delta).mean())
+
+
+class SceneGate:
+    """Fires once per new settled scene that differs enough from the baseline."""
+
+    def __init__(self, threshold: float = 0.05, settle_frames: int = 4, settle_max: float = 0.03,
+                 cooldown_s: float = 8.0):
+        self.threshold = threshold
+        self.settle_frames = settle_frames
+        self.settle_max = settle_max
+        self.cooldown_s = cooldown_s
+        self.baseline: np.ndarray | None = None
+        self.recent: deque[np.ndarray] = deque(maxlen=settle_frames)
+        self.last_fire = 0.0
+
+    def update(self, tiny: np.ndarray, now: float) -> bool:
+        self.recent.append(tiny)
+        if self.baseline is None:
+            self.baseline = tiny
+            return True  # first look: record the starting state
+        if len(self.recent) < self.settle_frames or now - self.last_fire < self.cooldown_s:
+            return False
+        frames = list(self.recent)
+        settled = all(change(frames[i], frames[i + 1]) <= self.settle_max
+                      for i in range(len(frames) - 1))
+        if settled and change(self.baseline, tiny) >= self.threshold:
+            self.last_fire = now
+            return True
+        return False
+
+    def accept(self, tiny: np.ndarray) -> None:
+        """The judged frame becomes the new baseline, whether or not it was significant."""
+        self.baseline = tiny
+
+
+@dataclass
+class Event:
+    ts: float
+    activity: str
+    reason: str
+    image: Path
+    frame_id: int | None = None
+
+
+@dataclass
+class WatchStats:
+    looked: int = 0          # frames seen by the cheap gate
+    judged: int = 0          # candidates sent to the vision model
+    saved: int = 0           # events kept
+    bytes_saved: int = 0
+    last_judge_s: float | None = None
+    errors: list[str] = field(default_factory=list)
+
+
+class Judge:
+    """Vision model behind the second stage: 'gemini:<model>' or 'ollama:<model>'."""
+
+    def __init__(self, spec: str, ollama_host: str = "http://localhost:11434"):
+        self.provider, _, self.model = spec.partition(":")
+        self.host = ollama_host
+        if self.provider == "gemini":
+            from google import genai
+            key = os.environ.get("GEMINI_API_KEY")
+            if not key:
+                raise RuntimeError("set GEMINI_API_KEY in .env to use a Gemini model for events")
+            self.client = genai.Client(api_key=key)
+
+    def __call__(self, jpeg: bytes, prompt: str) -> dict:
+        if self.provider == "gemini":
+            from google.genai import types
+            r = self.client.models.generate_content(
+                model=self.model,
+                contents=[types.Part.from_bytes(data=jpeg, mime_type="image/jpeg"), prompt],
+                config=types.GenerateContentConfig(response_mime_type="application/json",
+                                                   response_json_schema=SCHEMA, temperature=0.1))
+            return json.loads(r.text)
+        import httpx
+        r = httpx.post(f"{self.host}/api/chat", timeout=120, json={
+            "model": self.model, "stream": False, "format": SCHEMA, "options": {"temperature": 0.1},
+            "messages": [{"role": "user", "content": prompt,
+                          "images": [base64.b64encode(jpeg).decode()]}]})
+        r.raise_for_status()
+        return json.loads(r.json()["message"]["content"])
+
+
+class EventWatcher:
+    def __init__(self, store, data_dir: Path, frame_source, judge: Judge, user: str = "the user",
+                 interval_s: float = 0.5, photo_side: int = 320, photo_quality: int = 55,
+                 gate: SceneGate | None = None, on_event=None):
+        self.store = store
+        self.data_dir = Path(data_dir)
+        self.frame_source = frame_source   # () -> BGR ndarray or None
+        self.judge = judge
+        self.user = user
+        self.interval_s = interval_s
+        self.photo_side = photo_side
+        self.photo_quality = photo_quality
+        self.gate = gate or SceneGate()
+        self.on_event = on_event or (lambda ev: None)
+        self.prev = "nothing recorded yet"
+        self.stats = WatchStats()
+        self.events: deque[Event] = deque(maxlen=50)
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    @property
+    def running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def start(self) -> None:
+        if not self.running:
+            self._stop.clear()
+            self._thread = threading.Thread(target=self._loop, daemon=True, name="event-watcher")
+            self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _encode(self, frame, side: int, quality: int) -> bytes:
+        import cv2
+        h, w = frame.shape[:2]
+        s = side / max(h, w)
+        small = cv2.resize(frame, (int(w * s), int(h * s)), interpolation=cv2.INTER_AREA) if s < 1 else frame
+        return cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, quality])[1].tobytes()
+
+    def check(self, frame, now: float | None = None) -> Event | None:
+        """Run both stages on one frame. Public so it can be tested without a camera."""
+        now = now if now is not None else time.time()
+        self.stats.looked += 1
+        tiny = _tiny(frame)
+        if not self.gate.update(tiny, now):
+            return None
+        self.stats.judged += 1
+        t0 = time.perf_counter()
+        verdict = self.judge(self._encode(frame, 512, 75),
+                             PROMPT.format(user=self.user, prev=self.prev))
+        self.stats.last_judge_s = time.perf_counter() - t0
+        self.gate.accept(tiny)
+        first = self.prev == "nothing recorded yet"
+        activity = str(verdict.get("activity", "")).strip() or "unknown"
+        if not (verdict.get("significant") or first):
+            return None
+        self.prev = activity
+        jpg = self._encode(frame, self.photo_side, self.photo_quality)
+        rel = Path("events") / time.strftime("%Y-%m-%d", time.localtime(now)) / \
+            time.strftime("%H%M%S.jpg", time.localtime(now))
+        path = self.data_dir / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(jpg)
+        people = verdict.get("people")
+        fid = self.store.add_frame(rel.as_posix(), ts=now, caption=f"event: {activity}",
+                                   person_present=bool(people) if people is not None else None)
+        self.store.add_observation("activity", activity, ts=now, frame_id=fid)
+        holding = str(verdict.get("holding", "")).strip()
+        if holding and not re.fullmatch(r"(none|nothing|n/?a|null)\.?", holding, re.I):
+            self.store.add_observation("holding", holding, ts=now, frame_id=fid)
+        ev = Event(now, activity, str(verdict.get("reason", "")), path, fid)
+        self.stats.saved += 1
+        self.stats.bytes_saved += len(jpg)
+        self.events.appendleft(ev)
+        self.on_event(ev)
+        return ev
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            frame = self.frame_source()
+            if frame is not None:
+                try:
+                    self.check(frame)
+                except Exception as e:  # network/model hiccup: note it, keep watching
+                    self.stats.errors.append(f"{time.strftime('%H:%M:%S')} {e}")
+                    del self.stats.errors[:-5]
+            self._stop.wait(self.interval_s)

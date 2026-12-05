@@ -36,6 +36,37 @@ answer from what it returns, with the time. Keep replies short and conversationa
 
 CAMERA_NOTE = ", and you can see {user} through the laptop webcam (one frame per second)"
 
+SCREEN_EXTRA = """
+
+{user} may hand you their laptop screen: then the video frames show that window or the whole \
+screen instead of the webcam (you will be told). To act on it, use the click, type_text, \
+press_keys and scroll tools. Coordinates are 0-1000 across the latest frame (0,0 top-left, \
+1000,1000 bottom-right). Work step by step: act, then look at the next frame before the next \
+action. Say briefly what you are about to do. Never open, read or type anything about .env \
+files; if a tool refuses, tell {user} why and stop."""
+
+CONTROL_TOOLS = [
+    ("click", "Click on the shared screen.", {
+        "x": ("NUMBER", "0-1000 from the left edge of the frame"),
+        "y": ("NUMBER", "0-1000 from the top edge of the frame"),
+        "button": ("STRING", "left or right (default left)"),
+        "double": ("BOOLEAN", "double-click"),
+    }, ["x", "y"]),
+    ("type_text", "Type text into whatever has keyboard focus.", {
+        "text": ("STRING", "the text"),
+        "enter": ("BOOLEAN", "press Enter afterwards"),
+    }, ["text"]),
+    ("press_keys", "Press a key or shortcut, e.g. 'enter', 'ctrl+l', 'alt+tab', 'win'.", {
+        "keys": ("STRING", "keys joined with +"),
+    }, ["keys"]),
+    ("scroll", "Scroll the shared screen.", {
+        "direction": ("STRING", "up or down"),
+        "amount": ("INTEGER", "how far, 1-10"),
+        "x": ("NUMBER", "optional 0-1000 position to scroll at"),
+        "y": ("NUMBER", "optional 0-1000 position to scroll at"),
+    }, ["direction"]),
+]
+
 
 class _Player:
     """Plays 24 kHz PCM from a byte buffer; `clear()` drops queued audio on barge-in."""
@@ -87,6 +118,7 @@ class GeminiLive:
         self.camera = camera
         self.out = out
         self.frame_source = frame_source
+        self.controller = None   # app.screen.Controller when the screen is shared
         self.on_event = on_event or (lambda kind, data: None)
         self.muted = False
         self.session = None
@@ -116,7 +148,8 @@ class GeminiLive:
         user = self.cfg.get("general.user_name", "sir")
         now = time.strftime("%A %d %B %Y, %H:%M")
         system = PERSONA.format(user=user, now=now) + LIVE_EXTRA.format(
-            user=user, camera=CAMERA_NOTE.format(user=user) if self.camera else "")
+            user=user, camera=CAMERA_NOTE.format(user=user) if self.camera else "") \
+            + SCREEN_EXTRA.format(user=user)
         speech = types.SpeechConfig(
             voice_config=types.VoiceConfig(
                 prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=self.voice)),
@@ -128,7 +161,13 @@ class GeminiLive:
             parameters=types.Schema(type="OBJECT", properties={
                 "query": types.Schema(type="STRING",
                                       description="the question, e.g. 'where did I keep my passport'"),
-            }, required=["query"]))])
+            }, required=["query"]))] + [
+            types.FunctionDeclaration(
+                name=name, description=desc,
+                parameters=types.Schema(type="OBJECT", properties={
+                    k: types.Schema(type=typ, description=d) for k, (typ, d) in props.items()},
+                    required=req))
+            for name, desc, props, req in CONTROL_TOOLS])
         return types.LiveConnectConfig(
             response_modalities=["AUDIO"],
             system_instruction=system,
@@ -139,7 +178,7 @@ class GeminiLive:
             context_window_compression=types.ContextWindowCompressionConfig(
                 sliding_window=types.SlidingWindow()),
             session_resumption=types.SessionResumptionConfig(handle=self.resume_handle),
-            media_resolution=types.MediaResolution.MEDIA_RESOLUTION_LOW if self.camera else None,
+            media_resolution=types.MediaResolution.MEDIA_RESOLUTION_MEDIUM if self.camera else None,
         )
 
     # ---- tasks --------------------------------------------------------------------
@@ -223,11 +262,22 @@ class GeminiLive:
             if msg.tool_call:
                 responses = []
                 for fc in msg.tool_call.function_calls:
+                    args = dict(fc.args or {})
                     if fc.name == "memory_search":
-                        q = (fc.args or {}).get("query", "")
+                        q = args.get("query", "")
                         self.out(f"  [memory_search: {q}]")
                         self.on_event("tool", q)
                         result = await asyncio.to_thread(self._memory_search, q)
+                    elif fc.name in ("click", "type_text", "press_keys", "scroll"):
+                        if self.controller is None:
+                            result = "No screen is shared. Ask to share a window or the screen first."
+                        else:
+                            try:
+                                result = await asyncio.to_thread(getattr(self.controller, fc.name),
+                                                                 **args)
+                            except Exception as e:  # includes pyautogui's corner fail-safe
+                                result = f"action failed: {e}"
+                        self.on_event("action", f"{fc.name}: {result}")
                     else:
                         result = f"unknown tool {fc.name}"
                     responses.append(types.FunctionResponse(id=fc.id, name=fc.name,
@@ -266,6 +316,14 @@ class GeminiLive:
                     self.on_event("alfred", reply + (" (interrupted)" if sc.interrupted else ""))
                 self._flush_turn()
         return True
+
+    async def note(self, text: str) -> None:
+        """Tell the model something without it being a user turn (e.g. 'now seeing the screen')."""
+        from google.genai import types
+        if self.session is not None:
+            await self.session.send_client_content(
+                turns=types.Content(role="user", parts=[types.Part(text=f"[system note] {text}")]),
+                turn_complete=False)
 
     async def send_text(self, text: str) -> None:
         """Type to Alfred during a live session; it answers out loud."""

@@ -75,6 +75,15 @@ language_code = ""            # empty = follow the speaker (Kannada or English);
 half_duplex = true            # ignore the mic while Alfred talks; false = interrupt freely (headphones)
 api_key_env = "GEMINI_API_KEY"
 
+[screen]
+# Windows whose title contains any of these are never shared with Alfred (on top of the
+# built-in rule that .env files are never shown).
+blocked_titles = ["api key", "password"]
+
+[events]
+# Event diary: which vision model judges whether a camera change is significant.
+model = "gemini:gemini-3.5-flash-lite"   # or "ollama:qwen3-vl:4b-instruct" to stay local
+
 [tts]
 english = "kokoro"            # kokoro | none
 kokoro_model = "models/kokoro-v1.0.onnx"

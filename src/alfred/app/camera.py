@@ -58,6 +58,11 @@ class CameraFeed:
         finally:
             cap.release()
 
+    def frame(self):
+        """Latest BGR frame (a copy), or None."""
+        with self._lock:
+            return None if self._frame is None else self._frame.copy()
+
     def jpeg(self, max_side: int = 768, quality: int = 80, mirror: bool = False) -> bytes | None:
         import cv2
         with self._lock:
