@@ -153,13 +153,21 @@ def build(state: AppState) -> None:
                         cam_note.set_text("Camera is off.")
                 cam_switch.on_value_change(toggle_cam)
 
-                def refresh_cam():
+                cam_busy = {"v": False}
+
+                async def refresh_cam():
+                    if cam_busy["v"]:
+                        return  # previous frame still encoding: skip rather than pile up
                     if not state.camera.running:
                         if state.camera.error:
                             cam_note.set_text(state.camera.error)
                             cam_switch.value = False
                         return
-                    jpg = state.camera.jpeg(max_side=640, quality=60, mirror=mirror.value)
+                    cam_busy["v"] = True
+                    try:
+                        jpg = await run.io_bound(state.camera.jpeg, 640, 60, mirror.value)
+                    finally:
+                        cam_busy["v"] = False
                     if jpg:
                         cam_img.set_source("data:image/jpeg;base64," + base64.b64encode(jpg).decode())
                         sending = state.live is not None and state.live.camera
@@ -198,9 +206,17 @@ def build(state: AppState) -> None:
                     from ..vision.events import EventWatcher, Judge
                     if not e.value:
                         if state.watcher:
-                            state.watcher.stop()
+                            state.watcher.stop()   # its thread also frees a local judge model
                         ev_stats.set_text("Stopped.")
                         return
+                    old = state.watcher
+                    if old is not None and old.running:
+                        old.stop(wait=0.2)
+                        if old.running:  # still finishing a judgement: don't start a second one
+                            ui.notify("The previous check is still finishing; try again in a few "
+                                      "seconds.", type="warning")
+                            ev_switch.value = False
+                            return
                     try:
                         judge = Judge(ev_model.value)
                     except Exception as err:
@@ -215,6 +231,7 @@ def build(state: AppState) -> None:
                         user=state.cfg.get("general.user_name", "the user"),
                         on_event=lambda ev: state.new_events.append(ev),
                         usage=state.alfred.usage)
+                    state.watcher.carry_over(old)
                     state.watcher.start()
                 ev_switch.on_value_change(toggle_events)
 
@@ -226,7 +243,7 @@ def build(state: AppState) -> None:
                         w.stop()
                         ev_switch.value = False
                     ev_switch.set_visibility(not live_on)
-                    ev_model.set_visibility(not live_on and ev_switch.value)
+                    ev_model.set_visibility(not live_on)
                     ev_help.set_text(
                         "Live is keeping the diary with the same Gemini Live model (camera or shared "
                         "screen): calls, visitors, new activities, important things on screen."

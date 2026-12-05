@@ -173,7 +173,8 @@ class Judge:
             return json.loads(r.text)
         import httpx
         r = httpx.post(f"{self.host}/api/chat", timeout=120, json={
-            "model": self.model, "stream": False, "format": SCHEMA, "options": {"temperature": 0.1},
+            "model": self.model, "stream": False, "format": SCHEMA, "keep_alive": "2m",
+            "options": {"temperature": 0.1},
             "messages": [{"role": "user", "content": prompt,
                           "images": [base64.b64encode(jpeg).decode()]}]})
         r.raise_for_status()
@@ -182,6 +183,18 @@ class Judge:
         self.last_usage = Tokens(in_text=int(body.get("prompt_eval_count", 0) or 0),
                                  out_text=int(body.get("eval_count", 0) or 0))
         return json.loads(body["message"]["content"])
+
+
+    def release(self) -> None:
+        """Unload a local judge model from Ollama right away (frees RAM/VRAM when stopping)."""
+        if self.provider != "ollama":
+            return
+        try:
+            import httpx
+            httpx.post(f"{self.host}/api/generate", timeout=5,
+                       json={"model": self.model, "keep_alive": 0})
+        except Exception:
+            pass
 
 
 class EventWatcher:
@@ -215,8 +228,18 @@ class EventWatcher:
             self._thread = threading.Thread(target=self._loop, daemon=True, name="event-watcher")
             self._thread.start()
 
-    def stop(self) -> None:
+    def stop(self, wait: float = 0.0) -> None:
         self._stop.set()
+        if wait and self._thread is not None:
+            self._thread.join(timeout=wait)
+
+    def carry_over(self, old: "EventWatcher | None") -> None:
+        """Continue from a previous watcher (toggling off/on shouldn't re-judge the same scene)."""
+        if old is None:
+            return
+        self.gate.baseline = old.gate.baseline
+        self.prev = old.prev
+        self.events = old.events
 
     def _encode(self, frame, side: int, quality: int) -> bytes:
         import cv2
@@ -274,6 +297,8 @@ class EventWatcher:
     def _loop(self) -> None:
         while not self._stop.is_set():
             frame = self.frame_source()
+            if self._stop.is_set():
+                break
             if frame is not None:
                 try:
                     self.check(frame)
@@ -281,3 +306,5 @@ class EventWatcher:
                     self.stats.errors.append(f"{time.strftime('%H:%M:%S')} {e}")
                     del self.stats.errors[:-5]
             self._stop.wait(self.interval_s)
+        if self.judge is not None:
+            self.judge.release()
