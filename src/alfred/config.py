@@ -50,7 +50,10 @@ class Config:
 
     @property
     def data_dir(self) -> Path:
-        d = self.path("general.data_dir", "data")
+        # ALFRED_DATA_DIR points everything (memory.db, frames, photos index...) at another folder,
+        # e.g. a test copy, so experiments never touch the real memory
+        env = os.environ.get("ALFRED_DATA_DIR")
+        d = Path(env) if env else self.path("general.data_dir", "data")
         d.mkdir(parents=True, exist_ok=True)
         return d
 
