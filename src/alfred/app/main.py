@@ -174,10 +174,7 @@ def build(state: AppState) -> None:
                 with ui.row().classes("w-full items-center justify-between"):
                     ui.label("Event diary").classes("text-lg font-medium")
                     ev_switch = ui.switch("Watch for events", value=False)
-                ui.label("While Live is on, Alfred records events automatically with the same "
-                         "Gemini model, from the camera or the shared screen (calls, visitors, "
-                         "new activities, important things on screen). The switch runs a "
-                         "separate watcher when Live is off.").classes("spec")
+                ev_help = ui.label("").classes("spec")
                 ev_model = ui.select(EVENT_MODELS, value=state.cfg.get("events.model",
                                      "gemini:gemini-3.5-flash-lite"),
                                      label="Judge model").classes("w-80")
@@ -223,6 +220,19 @@ def build(state: AppState) -> None:
 
                 def refresh_events():
                     w = state.watcher
+                    live_on = state.live is not None
+                    # one model at a time: during Live, Live itself keeps the diary
+                    if live_on and w and w.running:
+                        w.stop()
+                        ev_switch.value = False
+                    ev_switch.set_visibility(not live_on)
+                    ev_model.set_visibility(not live_on and ev_switch.value)
+                    ev_help.set_text(
+                        "Live is keeping the diary with the same Gemini Live model (camera or shared "
+                        "screen): calls, visitors, new activities, important things on screen."
+                        if live_on else
+                        "Live keeps this diary by itself whenever it's on. With Live off, this switch "
+                        "can run a separate watcher on the camera (uses the judge model below).")
                     if state.live is not None and state.live.record_events and not (w and w.running):
                         n = len(state.live.events)
                         ev_stats.set_text(f"Recording through Live: {n} event(s) this session.")
