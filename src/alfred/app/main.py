@@ -129,7 +129,7 @@ def build(state: AppState) -> None:
 
     with ui.row().classes("w-full no-wrap gap-4 p-4 items-start"):
         # ============================================================ left column
-        with ui.column().classes("w-[42%] gap-4"):
+        with ui.column().classes("w-[42%] min-w-0 shrink-0 gap-4"):
             # ---------------------------------------------------- camera
             with ui.card().classes("alfred-card w-full"):
                 with ui.row().classes("w-full items-center justify-between"):
@@ -212,7 +212,8 @@ def build(state: AppState) -> None:
                     state.watcher = EventWatcher(
                         state.alfred.store, state.cfg.data_dir, state.camera.frame, judge,
                         user=state.cfg.get("general.user_name", "the user"),
-                        on_event=lambda ev: state.new_events.append(ev))
+                        on_event=lambda ev: state.new_events.append(ev),
+                        usage=state.alfred.usage)
                     state.watcher.start()
                 ev_switch.on_value_change(toggle_events)
 
@@ -433,11 +434,12 @@ def build(state: AppState) -> None:
                                       ).props("outline")
 
         # ============================================================ right column
-        with ui.column().classes("flex-1 gap-4"):
+        with ui.column().classes("flex-1 min-w-0 gap-4"):
             with ui.card().classes("alfred-card w-full"):
                 with ui.tabs().classes("w-full") as tabs:
                     t_talk = ui.tab("Talk", icon="forum")
                     t_models = ui.tab("Models", icon="tune")
+                    t_usage = ui.tab("Usage & cost", icon="payments")
                 with ui.tab_panels(tabs, value=t_talk).classes("w-full bg-transparent"):
                     # ------------------------------------------ talk
                     with ui.tab_panel(t_talk):
@@ -595,6 +597,10 @@ def build(state: AppState) -> None:
                     # ------------------------------------------ models
                     with ui.tab_panel(t_models):
                         build_models_tab(state, brain_chip)
+
+                    with ui.tab_panel(t_usage):
+                        from .usage_tab import build_usage_tab
+                        build_usage_tab(state)
 
 
 def build_models_tab(state: AppState, brain_chip) -> None:

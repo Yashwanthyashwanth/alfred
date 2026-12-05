@@ -46,6 +46,15 @@ class Alfred:
         self.retriever = retriever
         self.history: list[Message] = []
         self.paused = False
+        from .usage import Tokens, UsageLog
+        self.usage = UsageLog(cfg.data_dir / "memory.db", cfg)
+
+        def on_usage(name, model, usage, latency, duration, user_text, reply, status):
+            provider = "ollama" if name == "ollama" else name
+            t = Tokens(in_text=usage[0], out_text=usage[1]) if usage else None
+            self.usage.record(provider, model, "chat", t, latency, duration, status,
+                              request=user_text, response=reply)
+        self.brains.on_usage = on_usage
 
     def log(self, text: str, speaker: str = "me", ts_start: float | None = None,
             ts_end: float | None = None, lang: str | None = None,

@@ -124,6 +124,7 @@ class Judge:
     def __init__(self, spec: str, ollama_host: str = "http://localhost:11434"):
         self.provider, _, self.model = spec.partition(":")
         self.host = ollama_host
+        self.last_usage = None   # usage.Tokens of the last call
         if self.provider == "gemini":
             from google import genai
             key = os.environ.get("GEMINI_API_KEY")
@@ -139,6 +140,8 @@ class Judge:
                 contents=[types.Part.from_bytes(data=jpeg, mime_type="image/jpeg"), prompt],
                 config=types.GenerateContentConfig(response_mime_type="application/json",
                                                    response_json_schema=SCHEMA, temperature=0.1))
+            from ..usage import tokens_from_gemini
+            self.last_usage = tokens_from_gemini(r.usage_metadata)
             return json.loads(r.text)
         import httpx
         r = httpx.post(f"{self.host}/api/chat", timeout=120, json={
@@ -146,13 +149,17 @@ class Judge:
             "messages": [{"role": "user", "content": prompt,
                           "images": [base64.b64encode(jpeg).decode()]}]})
         r.raise_for_status()
-        return json.loads(r.json()["message"]["content"])
+        body = r.json()
+        from ..usage import Tokens
+        self.last_usage = Tokens(in_text=int(body.get("prompt_eval_count", 0) or 0),
+                                 out_text=int(body.get("eval_count", 0) or 0))
+        return json.loads(body["message"]["content"])
 
 
 class EventWatcher:
     def __init__(self, store, data_dir: Path, frame_source, judge: Judge, user: str = "the user",
                  interval_s: float = 0.5, photo_side: int = 320, photo_quality: int = 55,
-                 gate: SceneGate | None = None, on_event=None):
+                 gate: SceneGate | None = None, on_event=None, usage=None):
         self.store = store
         self.data_dir = Path(data_dir)
         self.frame_source = frame_source   # () -> BGR ndarray or None
@@ -163,6 +170,7 @@ class EventWatcher:
         self.photo_quality = photo_quality
         self.gate = gate or SceneGate()
         self.on_event = on_event or (lambda ev: None)
+        self.usage = usage   # usage.UsageLog, optional
         self.prev = "nothing recorded yet"
         self.stats = WatchStats()
         self.events: deque[Event] = deque(maxlen=50)
@@ -201,6 +209,14 @@ class EventWatcher:
         verdict = self.judge(self._encode(frame, 512, 75),
                              PROMPT.format(user=self.user, prev=self.prev))
         self.stats.last_judge_s = time.perf_counter() - t0
+        if self.usage is not None:
+            try:
+                self.usage.record(self.judge.provider, self.judge.model, "event_judge",
+                                  self.judge.last_usage, duration_ms=self.stats.last_judge_s * 1000,
+                                  request=f"previous: {self.prev}",
+                                  response=json.dumps(verdict)[:500])
+            except Exception:
+                pass
         self.gate.accept(tiny)
         first = self.prev == "nothing recorded yet"
         activity = str(verdict.get("activity", "")).strip() or "unknown"

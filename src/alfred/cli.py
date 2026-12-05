@@ -130,6 +130,24 @@ def cmd_stats(args) -> None:
         print(f"{k:<12} {v}")
 
 
+def cmd_usage(args) -> None:
+    from .usage import UsageLog, day_start, month_start, projected_month
+    cfg = load_config(args.config)
+    log = UsageLog(cfg.data_dir / "memory.db", cfg)
+    if args.csv:
+        print(f"exported {log.export_csv(args.csv)} calls to {args.csv}")
+        return
+    month = log.totals(month_start())
+    today = log.totals(day_start())
+    print(f"{'provider':<10} {'plan':<12} {'calls today':>11} {'calls month':>11} "
+          f"{'tokens month':>13} {'billed month':>13} {'at paid rates':>14} {'projected':>10}")
+    for p, m in sorted(month.items()):
+        plan = log.plan(p)["tier"]
+        print(f"{p:<10} {plan:<12} {today.get(p, {}).get('calls', 0):>11} {m['calls']:>11} "
+              f"{m['tokens'] or 0:>13} {m['billed'] or 0:>13.4f} {m['cost'] or 0:>14.4f} "
+              f"{projected_month(m['billed'] or 0):>10.4f}")
+
+
 def cmd_app(args) -> None:
     from .app.main import main as app_main
     app_main(native=not args.browser, port=args.port)
@@ -299,6 +317,9 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("brains", help="list brains and whether each is ready").set_defaults(fn=cmd_brains)
     sub.add_parser("devices", help="list audio devices").set_defaults(fn=cmd_devices)
     sub.add_parser("stats", help="memory row counts").set_defaults(fn=cmd_stats)
+    s = sub.add_parser("usage", help="model calls, tokens and cost per provider")
+    s.add_argument("--csv", help="export every model call to this CSV file")
+    s.set_defaults(fn=cmd_usage)
     s = sub.add_parser("app", help="open the Alfred desktop app")
     s.add_argument("--browser", action="store_true", help="open in the web browser instead")
     s.add_argument("--port", type=int, default=8765)

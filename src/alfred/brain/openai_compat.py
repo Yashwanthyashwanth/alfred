@@ -19,6 +19,7 @@ class OpenAICompatBrain:
         self.api_key_env = api_key_env
         self.is_local = is_local
         self._client = None
+        self.last_usage: tuple[int, int] | None = None   # (prompt_tokens, completion_tokens)
 
     def _key(self) -> str | None:
         if self.api_key_env:
@@ -50,13 +51,18 @@ class OpenAICompatBrain:
         ok, why = self.available() if self.api_key_env else (True, "")
         if not ok:
             raise BrainError(f"{self.name}: {why}")
+        self.last_usage = None
         try:
             resp = self._get_client().chat.completions.create(
                 model=self.model,
                 messages=[{"role": m.role, "content": m.content} for m in messages],
                 stream=True,
+                stream_options={"include_usage": True},
             )
             for chunk in resp:
+                if getattr(chunk, "usage", None):
+                    u = chunk.usage
+                    self.last_usage = (int(u.prompt_tokens or 0), int(u.completion_tokens or 0))
                 if not chunk.choices:
                     continue
                 delta = chunk.choices[0].delta.content

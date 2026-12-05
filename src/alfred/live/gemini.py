@@ -253,6 +253,19 @@ class GeminiLive:
 
     async def _handle(self, session, msg) -> bool:
         from google.genai import types
+        if msg.usage_metadata is not None and getattr(self.alfred, "usage", None):
+            from ..usage import tokens_from_gemini
+            try:
+                self.alfred.usage.record(
+                    "gemini", self.model,
+                    "live_screen" if self.controller is not None else
+                    ("live_camera" if self.camera else "live_voice"),
+                    tokens_from_gemini(msg.usage_metadata),
+                    latency_ms=(self.last_latency or 0) * 1000 or None,
+                    request="".join(self._user_text), response="".join(self._model_text),
+                    meta={"voice": self.voice})
+            except Exception:
+                pass
         if True:
             if msg.session_resumption_update and msg.session_resumption_update.new_handle:
                 self.resume_handle = msg.session_resumption_update.new_handle

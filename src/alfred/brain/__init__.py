@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 from typing import Iterator
 
 from ..config import Config
@@ -107,6 +108,20 @@ class BrainManager:
             order = clouds[:1] + order
         return order
 
+    on_usage = None  # callable(brain_name, model, (prompt, completion) | None, latency_ms,
+    #                  duration_ms, user_text, reply, status)
+
+    def _report(self, name, brain, t0, first, user_text, parts, status):
+        if self.on_usage is None:
+            return
+        try:
+            now = time.perf_counter()
+            self.on_usage(name, getattr(brain, "model", name), getattr(brain, "last_usage", None),
+                          (first - t0) * 1000 if first else None, (now - t0) * 1000,
+                          user_text, "".join(parts), status)
+        except Exception:
+            pass  # usage logging must never break a reply
+
     def stream(self, messages: list[Message], user_text: str = "") -> Iterator[str]:
         errors = []
         for name in self._order(user_text):
@@ -114,13 +129,18 @@ class BrainManager:
             if brain is None:
                 continue
             produced = False
+            t0, first, parts = time.perf_counter(), None, []
             try:
                 for chunk in brain.stream(messages):
                     produced = True
                     self.last_used = name
+                    first = first or time.perf_counter()
+                    parts.append(chunk)
                     yield chunk
+                self._report(name, brain, t0, first, user_text, parts, "ok")
                 return
             except BrainError as e:
+                self._report(name, brain, t0, first, user_text, parts, f"error: {e}"[:200])
                 if produced:  # failed mid-reply; don't splice another brain's answer on
                     raise
                 errors.append(str(e))
