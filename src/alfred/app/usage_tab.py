@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import time
-from pathlib import Path
-
 from nicegui import run, ui
 
 from ..usage import day_start, month_start, projected_month
@@ -35,10 +33,7 @@ def build_usage_tab(state) -> None:
     ui.label("What each provider costs you. Estimates use the published paid-tier prices; "
              "providers don't tell an API key your real plan or bill, so set your plan here."
              ).classes("spec")
-    with ui.row().classes("items-center gap-3"):
-        period = ui.toggle({"day": "Today", "month": "This month", "all": "All time"},
-                           value="month")
-        ui.button("Export CSV", icon="download", on_click=lambda: export()).props("outline")
+    period = ui.toggle({"day": "Today", "month": "This month", "all": "All time"}, value="month")
     cards = ui.row().classes("w-full gap-3 flex-wrap")
     ui.label("By model and activity").classes("text-base font-medium mt-2")
     by_model = ui.table(columns=[
@@ -152,13 +147,6 @@ def build_usage_tab(state) -> None:
         if force_cards or key != card_state["key"]:
             card_state["key"] = key
             draw_cards(usage)
-
-    async def export():
-        out = Path(state.cfg.data_dir) / "exports" / time.strftime("model_calls_%Y%m%d_%H%M%S.csv")
-        out.parent.mkdir(parents=True, exist_ok=True)
-        n = await run.io_bound(state.alfred.usage.export_csv, out)
-        ui.notify(f"Exported {n} calls to {out}", type="positive", timeout=8000)
-        ui.download.file(str(out))
 
     period.on_value_change(lambda e: refresh(force_cards=True))
     ui.timer(5.0, refresh)

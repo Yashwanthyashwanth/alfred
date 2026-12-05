@@ -46,15 +46,6 @@ def test_custom_price_override(tmp_path):
     assert abs(log.recent(1)[0]["cost_usd"] - 3.0) < 1e-6
 
 
-def test_csv_export(tmp_path):
-    log = _log(tmp_path)
-    log.record("gemini", "gemini-4-live", "live_voice", Tokens(in_text=10), request="hi",
-               response="hello")
-    n = log.export_csv(tmp_path / "u.csv")
-    text = (tmp_path / "u.csv").read_text(encoding="utf-8")
-    assert n == 1 and "live_voice" in text and "time_local" in text
-
-
 def test_projection_scales_to_month():
     now = time.time()
     assert projected_month(0.0, now) == 0.0

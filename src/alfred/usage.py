@@ -2,7 +2,7 @@
 
 Table `model_call` is meant for later analysis: one row per call (a chat reply, a Live voice
 turn, an event-diary judgement, a caption), with what the model was asked to do and a short
-preview of what it produced. `alfred usage --csv file.csv` exports it.
+preview of what it produced.
 
 Cost is an *estimate* at the provider's published paid rates (USD per 1M tokens). Provider
 APIs don't expose your plan or real bill to an API key, so the plan (free tier or paid, and a
@@ -12,7 +12,6 @@ $0 and the estimate shows what the same usage would cost on the paid tier.
 
 from __future__ import annotations
 
-import csv
 import json
 import sqlite3
 import threading
@@ -208,16 +207,6 @@ class UsageLog:
         with self._lock:
             return self.conn.execute(q, args).fetchone()[0]
 
-    def export_csv(self, path: str | Path) -> int:
-        with self._lock:
-            rows = self.conn.execute("SELECT * FROM model_call ORDER BY ts").fetchall()
-        with open(path, "w", newline="", encoding="utf-8") as fh:
-            w = csv.writer(fh)
-            if rows:
-                w.writerow(["time_local"] + list(rows[0].keys()))
-            for r in rows:
-                w.writerow([time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r["ts"]))] + list(r))
-        return len(rows)
 
 
 def month_start(now: float | None = None) -> float:

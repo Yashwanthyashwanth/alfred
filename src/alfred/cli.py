@@ -134,9 +134,6 @@ def cmd_usage(args) -> None:
     from .usage import UsageLog, day_start, month_start, projected_month
     cfg = load_config(args.config)
     log = UsageLog(cfg.data_dir / "memory.db", cfg)
-    if args.csv:
-        print(f"exported {log.export_csv(args.csv)} calls to {args.csv}")
-        return
     month = log.totals(month_start())
     today = log.totals(day_start())
     print(f"{'provider':<10} {'plan':<12} {'calls today':>11} {'calls month':>11} "
@@ -318,7 +315,6 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("devices", help="list audio devices").set_defaults(fn=cmd_devices)
     sub.add_parser("stats", help="memory row counts").set_defaults(fn=cmd_stats)
     s = sub.add_parser("usage", help="model calls, tokens and cost per provider")
-    s.add_argument("--csv", help="export every model call to this CSV file")
     s.set_defaults(fn=cmd_usage)
     s = sub.add_parser("app", help="open the Alfred desktop app")
     s.add_argument("--browser", action="store_true", help="open in the web browser instead")
