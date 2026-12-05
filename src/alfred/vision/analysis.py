@@ -92,8 +92,8 @@ class People:
         return self._cache
 
     def identify(self, emb: np.ndarray, crop: np.ndarray | None = None, ts: float | None = None,
-                 learn: bool = True) -> tuple[int, str | None, float]:
-        """Best-matching person, or a new unnamed one. Returns (id, name, similarity)."""
+                 learn: bool = True, create: bool = True) -> tuple[int | None, str | None, float]:
+        """Best-matching person, or a new unnamed one (unless create=False: id None)."""
         emb = (emb / (np.linalg.norm(emb) or 1)).astype(np.float32)
         best, score = None, -1.0
         for pid, c in self._centroids().items():
@@ -101,6 +101,8 @@ class People:
             if s > score:
                 best, score = pid, s
         now = ts or time.time()
+        if (best is None or score < FACE_MATCH) and not create:
+            return None, None, score
         if best is None or score < FACE_MATCH:
             with self.lock, self.conn:
                 best = self.conn.execute("INSERT INTO person(created, last_seen) VALUES (?, ?)",
@@ -194,6 +196,8 @@ class Models:
         self.tag_names = tags
         self.device = device
         self._yolo = self._clip = self._face = None
+        import threading
+        self.lock = threading.RLock()   # analyzer, image index and Live share these models
 
     FILES = {
         "face_detection_yunet_2023mar.onnx":
@@ -238,7 +242,11 @@ class Models:
             rec = cv2.FaceRecognizerSF.create(str(self.dir / "face_recognition_sface_2021dec.onnx"), "")
             self._face = (det, rec)
 
-    def objects(self, frame) -> dict[str, float]:
+    def objects(self, *a, **k):
+        with self.lock:
+            return self._objects(*a, **k)
+
+    def _objects(self, frame) -> dict[str, float]:
         self._load()
         r = self._yolo.predict(frame, verbose=False, device=self._dev, conf=0.30)[0]
         out: dict[str, float] = {}
@@ -247,7 +255,41 @@ class Models:
             out[n] = max(out.get(n, 0.0), float(s))
         return out
 
-    def tag(self, frame) -> tuple[str, float]:
+    def clip_image(self, *a, **k):
+        with self.lock:
+            return self._clip_image(*a, **k)
+
+    def _clip_image(self, frame) -> np.ndarray:
+        """CLIP image embedding (512, L2-normalised) for search."""
+        import cv2
+        import torch
+        from PIL import Image
+        self._load()
+        model, pre, _, dev = self._clip
+        with torch.no_grad():
+            f = model.encode_image(pre(Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))).unsqueeze(0).to(dev))
+            f = f / f.norm(dim=-1, keepdim=True)
+        return f[0].float().cpu().numpy()
+
+    def clip_text(self, *a, **k):
+        with self.lock:
+            return self._clip_text(*a, **k)
+
+    def _clip_text(self, text: str) -> np.ndarray:
+        import clip
+        import torch
+        self._load()
+        model, _, _, dev = self._clip
+        with torch.no_grad():
+            t = model.encode_text(clip.tokenize([text[:200]], truncate=True).to(dev))
+            t = t / t.norm(dim=-1, keepdim=True)
+        return t[0].float().cpu().numpy()
+
+    def tag(self, *a, **k):
+        with self.lock:
+            return self._tag(*a, **k)
+
+    def _tag(self, frame) -> tuple[str, float]:
         import cv2
         import torch
         from PIL import Image
@@ -260,7 +302,11 @@ class Models:
         i = int(p.argmax())
         return self.tag_names[i], float(p[i])
 
-    def faces(self, frame) -> list[tuple[np.ndarray, np.ndarray]]:
+    def faces(self, *a, **k):
+        with self.lock:
+            return self._faces(*a, **k)
+
+    def _faces(self, frame) -> list[tuple[np.ndarray, np.ndarray]]:
         """[(embedding, aligned face crop)] for each clear face."""
         self._load()
         det, rec = self._face

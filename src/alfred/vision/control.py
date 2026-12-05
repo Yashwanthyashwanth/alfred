@@ -12,11 +12,7 @@ MEDIA_TOOLS = [
     ("stop_recording", "Stop the video recording and save it.", {}, []),
 ]
 MEDIA_TOOL_NAMES = {n for n, *_ in MEDIA_TOOLS}
-MEDIA_PROMPT = """
-
-You can take photos (take_photo) and record videos (start_recording / stop_recording) with the \
-webcam when {user} asks. Photos go to {user}'s Pictures\\alfred-photos folder and your memory; \
-videos go to Videos\\alfred-video-recording. Confirm briefly where it was saved."""
+MEDIA_PROMPT = ""
 
 
 class MediaControl:

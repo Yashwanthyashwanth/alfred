@@ -17,14 +17,12 @@ import httpx
 from . import system
 
 DISPLAY_TOOLS = [
-    ("show_photos", "Show photos in Alfred's display window: the latest photos Alfred took, or "
-     "photos/frames from memory matching a description (e.g. 'mom', 'yesterday evening').",
-     {"query": ("STRING", "what to look for; empty = latest photos"),
-      "count": ("INTEGER", "how many, default 12")}, []),
-    ("show_file", "Show one specific picture, video or PDF in the display window, by file name or "
-     "path (e.g. '204554.jpg', 'events/204554.jpg', 'C:/Users/me/Pictures/x.png'). Use this whenever "
-     "Yashwanth names a particular file.",
-     {"name": ("STRING", "file name or path; partial names are fine")}, ["name"]),
+    ("show_photos", "Find and show pictures by what's in them (looks at them), or the latest photos.",
+     {"query": ("STRING", "what/who to find, e.g. 'my father'; empty = latest"),
+      "folder": ("STRING", "optional folder to search"),
+      "count": ("INTEGER", "for latest photos, default 12")}, []),
+    ("show_file", "Show a file by name or path (close names are matched).",
+     {"name": ("STRING", "file name or path")}, ["name"]),
     ("display_scroll", "Scroll the page in the display window.",
      {"direction": ("STRING", "down, up, top or bottom"),
       "amount": ("INTEGER", "screens to scroll, default 1")}, ["direction"]),
@@ -55,11 +53,7 @@ DISPLAY_TOOLS = [
 DISPLAY_TOOL_NAMES = {n for n, *_ in DISPLAY_TOOLS}
 DISPLAY_PROMPT = """
 
-PRESENTATION: you have a display window on {user}'s laptop (separate from this app). When {user} \
-asks to see photos, news, a website, search results or a video, use show_photos, show_news, \
-open_website, web_search or play_youtube, then say briefly what you put on screen. Use \
-display_window for full screen, minimise, resize or close, media_control to pause/play, and \
-set_volume / set_brightness for the laptop's volume and screen brightness."""
+You have a display window for photos, news, websites and videos (display tools)."""
 
 MEDIA_JS = {
     "play": "document.querySelector('video')?.play(); 'ok'",
@@ -214,7 +208,11 @@ class DisplayClient:
                         items.append({"path": str(p), "caption": time.strftime("%d %b %H:%M", time.localtime(p.stat().st_mtime))})
         return items[:count]
 
-    def show_photos(self, query: str = "", count: int = 12) -> str:
+    picker = None   # vision.picker.Picker, set by the app
+
+    def show_photos(self, query: str = "", count: int = 12, folder: str = "") -> str:
+        if query and self.picker is not None:
+            return self._pick_and_show(query, folder or None)
         items = self._find_photos(query, max(1, min(int(count or 12), 60)))
         if not items:
             return f"I couldn't find any photos{' of ' + query if query else ''}."
@@ -229,7 +227,8 @@ class DisplayClient:
         return [r for r in list(self.media_roots) + list(self.extra_roots()) if r.exists()]
 
     def find_file(self, name: str) -> Path | None:
-        """Exact path, or the newest file under Alfred's folders whose path contains `name`."""
+        """Exact path, the newest file whose path contains `name`, or the closest name."""
+        self.last_fuzzy = None
         p = Path(name).expanduser()
         if p.is_absolute() and p.is_file():
             return p
@@ -245,7 +244,27 @@ class DisplayClient:
                     hits.append(f)
                     if len(hits) > 200:
                         break
-        return max(hits, key=lambda f: f.stat().st_mtime) if hits else None
+        if hits:
+            return max(hits, key=lambda f: f.stat().st_mtime)
+        return self._closest(base)
+
+    def _closest(self, base: str) -> Path | None:
+        """Misheard names: '2045554' -> 204554.jpg (digits compared on their own)."""
+        import difflib
+        key = re.sub(r"\D", "", base) or base.split(".")[0]
+        best, score = None, 0.0
+        for root in self._all_roots():
+            for f in root.rglob("*"):
+                if not f.is_file():
+                    continue
+                cand = re.sub(r"\D", "", f.stem) if key.isdigit() else f.stem.lower()
+                if not cand:
+                    continue
+                s = difflib.SequenceMatcher(None, key, cand).ratio()
+                if s > score:
+                    best, score = f, s
+        self.last_fuzzy = (best, score)
+        return best if score >= 0.8 else None
 
     def show_file(self, name: str) -> str:
         from ..tools.workspace import is_secret_path
@@ -264,6 +283,10 @@ class DisplayClient:
             src = f"http://127.0.0.1:{self.port}/file?t={self.token}&p={quote_plus(str(f))}"
             self.cmd("open_url", url=src, title=f.name)
         self.on_action(f"showing {f}")
+        fz = getattr(self, "last_fuzzy", None)
+        if fz and fz[0] == f and f.stem.lower() not in name.lower():
+            self.last_fuzzy = None
+            return f"No exact match for {name!r}; the closest is {f.name}, showing it. Ask if it's the right one."
         return f"Showing {f.name} ({f}) in the display window."
 
     def display_scroll(self, direction: str = "down", amount: int = 1) -> str:
@@ -284,6 +307,26 @@ class DisplayClient:
                 " return (els[0].innerText||'').trim().slice(0,80) || 'clicked';})(" + json.dumps(text) + ")")
         r = self.cmd("js", code=code)
         return f"clicked: {r}" if r != "not found" else f"I couldn't find a link with {text!r} on the page."
+
+    def _pick_and_show(self, query: str, folder: str | None) -> str:
+        out = self.picker.pick(query, folder)
+        chosen = out["chosen"]
+        if not chosen:
+            return f"I couldn't find any pictures for {query!r}: {out['reason']}."
+        roots = [str(r) for r in self._all_roots()] + [str(p.parent) for p in chosen]
+        self.cmd("allow", roots=roots)
+        items = [{"path": str(p), "caption": f"{i + 1}. {p.name}"} for i, p in enumerate(chosen)]
+        sure = out["confident"] and len(chosen) >= 1
+        if sure:
+            items = items[:1]
+        self.cmd("gallery", items=items, title=(query if sure else f"{query}? (my best guesses)"),
+                 open_first=sure)
+        self.on_action(f"photo search {query!r}: {', '.join(p.name for p in chosen)}")
+        if sure:
+            return f"Showing {chosen[0].name}: {out['reason']}"
+        names = ", ".join(f"{i + 1}) {p.name}" for i, p in enumerate(chosen))
+        return (f"Not sure, so I'm showing my best guesses: {names}. Reason: {out['reason']} "
+                "Say you're assuming and ask which one is right; then remember_fact.")
 
     def open_website(self, url: str) -> str:
         if not re.match(r"https?://", url):

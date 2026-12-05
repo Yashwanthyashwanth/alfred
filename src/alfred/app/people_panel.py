@@ -13,11 +13,9 @@ from .settings import save_settings
 def ensure_analyzer(state):
     """Create the analyzer (models load on first use) if analysis is switched on."""
     if state.analyzer is None and state.cfg.get("analysis.enabled", True):
-        from ..vision.analysis import OBJECTS, TAGS, Models, SceneAnalyzer
-        objs = list(state.cfg.get("analysis.objects", OBJECTS))
+        from ..vision.analysis import SceneAnalyzer
         state.analyzer = SceneAnalyzer(
-            state.alfred.store, state.cfg.data_dir, state.camera.frame,
-            Models(Path(state.cfg.root) / "models", objs, list(state.cfg.get("analysis.tags", TAGS))),
+            state.alfred.store, state.cfg.data_dir, state.camera.frame, state.models(),
             history=state.history, faces_enabled=bool(state.cfg.get("analysis.faces", True)),
             on_change=lambda text: state.scene_changes.append(text))
     return state.analyzer

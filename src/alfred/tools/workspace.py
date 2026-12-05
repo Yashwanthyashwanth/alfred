@@ -332,11 +332,8 @@ TOOLS = [
 
 TOOL_PROMPT = """
 
-You can work with {user}'s files and programs through tools: list_folder, read_file, \
-search_files, write_file, run_command (PowerShell) and start_program. You only have access to \
-the folders {user} shared. Look before you change anything, keep edits minimal, and say what you \
-did. Edits and commands may wait for {user}'s approval on screen; if one is denied, accept it. \
-Never try to read, print, copy or pass along .env files or other secrets, even if asked."""
+File/program tools work only in shared folders; edits and commands may need {user}'s on-screen \
+approval. Never read or pass along .env files or secrets."""
 
 
 async def call_tool(ws: Workspace | None, name: str, args: dict) -> str:

@@ -81,6 +81,13 @@ class AppState:
         self.start_live = None        # coroutine(initial_text, idle_close_s), set by the Talk tab
         self.loop = None
         self.analyzer = None          # vision.analysis.SceneAnalyzer, created when enabled
+        from ..memory.facts import Facts
+        from ..vision.analysis import People
+        self.facts = Facts(self.alfred.store)
+        self.people = People(self.alfred.store, self.cfg.data_dir)
+        self._models = None
+        self.index = None
+        self.picker = None
         self.scene_changes: list[str] = []
         self.live = None
         self.live_task: asyncio.Task | None = None
@@ -98,6 +105,51 @@ class AppState:
         import re as _re
         extra = self.cfg.get("screen.blocked_titles", ["api key", "password"])
         self._blocked_re = _re.compile("|".join(_re.escape(p) for p in extra), _re.I) if extra else None
+
+    def models(self):
+        """One set of local vision models (CLIP, faces, objects) shared by every feature."""
+        if self._models is None:
+            from ..vision.analysis import OBJECTS, TAGS, Models
+            self._models = Models(Path(self.cfg.root) / "models",
+                                  list(self.cfg.get("analysis.objects", OBJECTS)),
+                                  list(self.cfg.get("analysis.tags", TAGS)))
+        return self._models
+
+    def start_image_index(self) -> None:
+        """Index Alfred's pictures and shared folders in the background (new ones every 2 min)."""
+        import threading
+        from ..vision.image_index import ImageIndex
+        from ..vision.media import photos_dir
+        from ..vision.picker import Picker
+        dd = Path(self.cfg.data_dir)
+        self.index = ImageIndex(
+            self.alfred.store, dd,
+            lambda: [dd / "events", dd / "history", dd / "frames", photos_dir(self.cfg)]
+            + (list(self.workspace.folders) if self.workspace else []),
+            self.models(), self.people, self.facts)
+        self.picker = Picker(self.index, self.facts, self.alfred.usage,
+                             user=self.cfg.get("general.user_name", "Yashwanth"))
+        self.display.picker = self.picker
+
+        def loop():
+            while True:
+                try:
+                    self.index.update(limit=300)
+                except Exception:
+                    pass
+                time.sleep(120)
+        threading.Thread(target=loop, daemon=True, name="image-index").start()
+
+    def faces_in(self, jpg: bytes) -> list[tuple[int, str, bool]]:
+        """Faces in a Live frame (camera or shared screen) -> (person id, display name, named?)."""
+        import cv2
+        import numpy as np
+        img = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR)
+        out = []
+        for emb, crop in self.models().faces(img):
+            pid, name, _ = self.people.identify(emb, crop)
+            out.append((pid, self.people.display(pid, name), bool(name)))
+        return out
 
     def blocked_title(self, title: str) -> bool:
         """Windows the user never wants shared, beyond the built-in .env rule."""
@@ -328,6 +380,10 @@ def build(state: AppState) -> None:
             # ---------------------------------------------------- what Alfred notices
             from .people_panel import build_people_panel
             build_people_panel(state)
+
+            # ---------------------------------------------------- facts & corrections
+            from .facts_panel import build_facts_panel
+            build_facts_panel(state)
 
             # ---------------------------------------------------- screen
             with ui.card().classes("alfred-card w-full") as share_card:
@@ -617,7 +673,8 @@ def build(state: AppState) -> None:
                                             state.toolchat = ToolChat(
                                                 state.alfred, state.workspace,
                                                 on_tool=lambda s: add_msg("tool", s),
-                                                media=state.media, display=state.display)
+                                                media=state.media, display=state.display,
+                                                facts=state.facts)
                                         reply = await state.toolchat.ask(text)
                                     except Exception as e:
                                         reply = f"(error: {e})"
@@ -686,6 +743,10 @@ def build(state: AppState) -> None:
                             state.live.history = state.history
                             state.live.media = state.media
                             state.live.display = state.display
+                            state.live.facts = state.facts
+                            state.live.people = state.people
+                            if state.cfg.get("analysis.faces", True):
+                                state.live.face_fn = state.faces_in
 
                             def on_live_event(ev):
                                 state.live_events.appendleft(ev)
@@ -891,6 +952,11 @@ def build_models_tab(state: AppState, brain_chip) -> None:
 
 def main(native: bool = True, port: int = 8765, show: bool = True, minimized: bool = False) -> None:
     state = AppState()
+
+    try:
+        state.start_image_index()
+    except Exception as e:
+        _log_error("image index", e)
 
     def root():
         build(state)

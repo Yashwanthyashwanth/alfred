@@ -13,6 +13,7 @@ Audio and camera frames leave the laptop (to Google). Needs GEMINI_API_KEY in .e
 from __future__ import annotations
 
 import asyncio
+import re
 from pathlib import Path
 import os
 import threading
@@ -28,6 +29,7 @@ from ..tools.workspace import TOOLS as WS_TOOLS
 from ..tools.workspace import call_tool
 
 WS_TOOL_NAMES = {name for name, *_ in WS_TOOLS}
+from ..memory.facts import FACT_TOOL_NAMES, FACT_TOOLS  # noqa: E402
 from ..vision.control import MEDIA_PROMPT, MEDIA_TOOL_NAMES, MEDIA_TOOLS  # noqa: E402
 from ..display.client import DISPLAY_PROMPT, DISPLAY_TOOL_NAMES, DISPLAY_TOOLS, call_display_tool  # noqa: E402
 
@@ -37,42 +39,34 @@ CHUNK_MS = 50
 
 LIVE_EXTRA = """
 
-You are speaking live through a microphone and speaker{camera}. You cannot remember \
-anything by yourself between sessions: whenever {user} asks about the past (what they \
-said, did, wore, where they put something, who visited), call memory_search first and \
-answer from what it returns, with the time. Keep replies short and conversational."""
+You are speaking live{camera}. For anything about the past, call memory_search first. \
+When corrected, call remember_fact, then act on it. If unsure which file, photo or person \
+{user} means, show the likely options and say you're assuming. Keep replies short."""
 
 CAMERA_NOTE = ", and you can see {user} through the laptop webcam (one frame per second)"
 
 SCREEN_EXTRA = """
 
-{user} may hand you their laptop screen: then the video frames show that window or the whole \
-screen instead of the webcam (you will be told). To act on it, use the click, type_text, \
-press_keys and scroll tools. Coordinates are 0-1000 across the latest frame (0,0 top-left, \
-1000,1000 bottom-right). Work step by step: act, then look at the next frame before the next \
-action. Say briefly what you are about to do. Never open, read or type anything about .env \
-files; if a tool refuses, tell {user} why and stop."""
+When {user} shares the screen, frames show it instead of the webcam. click/type_text/\
+press_keys/scroll use 0-1000 coordinates on the latest frame; act step by step. Never touch .env \
+files."""
 
 EVENT_PROMPT = """
 
-EVENT DIARY: you keep {user}'s visual diary. Whenever something noteworthy happens in what you \
-see or hear (camera or shared screen), call record_event, silently, without announcing it: a \
-call starting or ending (WhatsApp, Zoom, phone) and who was on it, someone arriving or leaving, \
-{user} starting a new activity (eating, drinking, reading, working, exercising), something \
-important shown on screen (a decision, a booking, a message, a document), or anything {user} \
-says to remember. Do not record small movements or the same thing twice. Messages starting with \
-[visual check] come from the camera system, not from {user}: never speak in reply to them; \
-either call record_event or do nothing."""
+Silently call record_event for noteworthy moments (calls, visitors, new activities, important \
+things on screen); not for small movements or repeats. Never reply aloud to [visual check] or \
+[system note] messages."""
 
 SESSION_TOOLS = [
     ("end_conversation", "End this live conversation (go quiet / go to sleep). Use when Yashwanth says "
      "stop, that's all, go to sleep, bye, or 'stop yourself'.", {}, []),
     ("camera_control", "Turn the webcam off (voice only) or back on.",
      {"on": ("BOOLEAN", "true = camera on, false = camera off")}, ["on"]),
-    ("label_photo", "Remember who or what is in a specific photo or diary picture, so it can be "
-     "found later (e.g. name='204554.jpg', note='my father and me holding hands').",
-     {"name": ("STRING", "file name or path of the picture"),
-      "note": ("STRING", "who/what is in it")}, ["name", "note"]),
+    ("label_photo", "Note who/what is in a picture so it's found instantly next time.",
+     {"name": ("STRING", "file name or path"), "note": ("STRING", "who/what is in it")}, ["name", "note"]),
+    ("name_person", "Save the name of a person in view (after an introduction).",
+     {"name": ("STRING", "their name"),
+      "who": ("STRING", "e.g. 'unknown person 5'; empty = the unknown person in view")}, ["name"]),
 ]
 SESSION_TOOL_NAMES = {n for n, *_ in SESSION_TOOLS}
 
@@ -163,6 +157,11 @@ class GeminiLive:
         self.media = None        # vision.control.MediaControl (photos, recordings)
         self.display = None      # display.client.DisplayClient (presentation window)
         self.idle_close_s: float | None = None   # end the session after this much quiet (wake word)
+        self.facts = None        # memory.facts.Facts
+        self.face_fn = None      # jpeg -> [(person_id, display name, named?)]
+        self._in_view: dict[int, float] = {}
+        self._told: set[int] = set()
+        self._face_t = 0.0
         self.video_on = True
         self._closing = False
         self._last_activity = time.time()
@@ -202,6 +201,7 @@ class GeminiLive:
         system = PERSONA.format(user=user, now=now) + LIVE_EXTRA.format(
             user=user, camera=CAMERA_NOTE.format(user=user) if self.camera else "") \
             + SCREEN_EXTRA.format(user=user) + WS_PROMPT.format(user=user) \
+            + (self.facts.prompt_block(user) if self.facts else "") \
             + (EVENT_PROMPT.format(user=user) if self.record_events else "") \
             + MEDIA_PROMPT.format(user=user) + DISPLAY_PROMPT.format(user=user) \
             + ("\n\nCURRENT FILE PERMISSIONS: " + (self.workspace.describe() if self.workspace
@@ -225,7 +225,7 @@ class GeminiLive:
                     required=req))
             for name, desc, props, req in CONTROL_TOOLS + WS_TOOLS
             + ([EVENT_TOOL] if self.record_events else []) + MEDIA_TOOLS + DISPLAY_TOOLS
-            + SESSION_TOOLS])
+            + SESSION_TOOLS + FACT_TOOLS])
         return types.LiveConnectConfig(
             response_modalities=["AUDIO"],
             system_instruction=system,
@@ -265,6 +265,9 @@ class GeminiLive:
                         video=types.Blob(data=jpg, mime_type="image/jpeg"))
                     if self.record_events:
                         await self._maybe_visual_check(session, jpg)
+                    if self.face_fn and time.time() - self._face_t > 3:
+                        self._face_t = time.time()
+                        await self._people_in_view(jpg)
                 await asyncio.sleep(1.0)
         cap = cv2.VideoCapture(int(self.cfg.get("vision.camera_index", 0)), cv2.CAP_MSMF)
         if not cap.isOpened():
@@ -326,12 +329,35 @@ class GeminiLive:
                 pass
         return f"recorded: {title}" + ("" if ev.image else " (no photo available)")
 
+    async def _people_in_view(self, jpg: bytes) -> None:
+        """Tell the model (quietly) who has come into view; ask for introductions of strangers."""
+        try:
+            seen = await asyncio.to_thread(self.face_fn, jpg)
+        except Exception:
+            return
+        now = time.time()
+        notes = []
+        for pid, disp, named in seen:
+            first_time = pid not in self._in_view or now - self._in_view[pid] > 120
+            self._in_view[pid] = now
+            if first_time and pid not in self._told:
+                self._told.add(pid)
+                notes.append(f"{disp} is in view." if named else
+                             f"Someone you don't know ({disp}) is in view; when it fits, ask {self.cfg.get('general.user_name', 'sir')} "
+                             f"to introduce them, then call name_person.")
+        if notes:
+            await self.note(" ".join(notes))
+
     def _memory_search(self, query: str) -> str:
         evs = self.alfred.retriever.search(query, top_k=int(self.cfg.get("memory.top_k", 8)))
-        return format_evidence(evs) or "No matching memories."
+        facts = self.facts.matching(query, 5) if self.facts else []
+        head = ("FACTS: " + " ".join(f["text"] for f in facts) + "\n") if facts else ""
+        return head + (format_evidence(evs) or "No matching memories.")
 
     def _flush_turn(self) -> None:
         said = "".join(self._user_text).strip()
+        if said.startswith("[system note]"):
+            said = ""          # Alfred's own prompts aren't something Yashwanth said
         reply = "".join(self._model_text).strip()
         if said:
             self.alfred.log(said, "me", self._user_t0, time.time(),
@@ -393,6 +419,9 @@ class GeminiLive:
                         else:
                             result = await asyncio.to_thread(getattr(self.media, fc.name), **args)
                         self.on_event("tool", f"📷 {result}")
+                    elif fc.name in FACT_TOOL_NAMES:
+                        result = self._fact_tool(fc.name, args)
+                        self.on_event("tool", f"📝 {result}")
                     elif fc.name in SESSION_TOOL_NAMES:
                         result = await asyncio.to_thread(self._session_tool, fc.name, args)
                         self.on_event("tool", f"⚙ {result}")
@@ -450,7 +479,7 @@ class GeminiLive:
             if sc.turn_complete or sc.interrupted:
                 said = "".join(self._user_text).strip()
                 reply = "".join(self._model_text).strip()
-                if said and said != getattr(self, "_typed", None):
+                if said and said != getattr(self, "_typed", None) and not said.startswith("[system note]"):
                     self.out(f"you> {said}")
                     self.on_event("user", said)
                 self._typed = None
@@ -468,6 +497,15 @@ class GeminiLive:
                 turns=types.Content(role="user", parts=[types.Part(text=f"[system note] {text}")]),
                 turn_complete=False)
 
+    def _fact_tool(self, name: str, args: dict) -> str:
+        if self.facts is None:
+            return "Facts memory isn't available."
+        if name == "remember_fact":
+            self.facts.add(str(args.get("fact", "")), str(args.get("kind", "fact")) or "fact")
+            return f"Saved: {args.get('fact', '')}"
+        n = self.facts.forget(str(args.get("contains", "")))
+        return f"Forgot {n} fact(s)." if n else "No saved fact matched."
+
     def _session_tool(self, name: str, args: dict) -> str:
         if name == "end_conversation":
             self._closing = True
@@ -478,7 +516,27 @@ class GeminiLive:
             return "Camera on." if self.video_on else "Camera off; voice only now."
         if name == "label_photo":
             return self._label_photo(str(args.get("name", "")), str(args.get("note", "")))
+        if name == "name_person":
+            return self._name_person(str(args.get("name", "")), str(args.get("who", "")))
         return f"unknown tool {name}"
+
+    def _name_person(self, name: str, who: str) -> str:
+        people = getattr(self, "people", None)
+        if people is None or not name.strip():
+            return "I can't save names right now."
+        pid = None
+        m = re.search(r"(\d+)", who or "")
+        if m:
+            pid = int(m.group(1))
+        else:   # the most recently seen unnamed person
+            unnamed = {p["id"] for p in people.list() if not p["name"]}
+            recent = sorted((t, i) for i, t in self._in_view.items() if i in unnamed)
+            pid = recent[-1][1] if recent else None
+        if pid is None:
+            return "I don't see anyone new to name."
+        keep = people.rename(pid, name.strip())
+        self._told.discard(pid)
+        return f"Nice to meet you, {name.strip()}. I'll recognise them next time (person {keep})."
 
     def _label_photo(self, name: str, note: str) -> str:
         if not note:
