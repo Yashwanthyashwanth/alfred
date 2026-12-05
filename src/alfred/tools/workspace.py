@@ -54,25 +54,41 @@ class Workspace:
     allow_run: bool = False
     ask_before_edit: bool = True
     ask_before_run: bool = True
+    readonly_folders: list[Path] = field(default_factory=list)   # e.g. Alfred's own photos
     approver: Approver | None = None
     on_action: Callable[[str], None] = lambda text: None
     shell: str = "powershell"
 
     def __post_init__(self):
         self.folders = [Path(f).expanduser().resolve() for f in self.folders]
+        self.readonly_folders = [Path(f).expanduser().resolve() for f in self.readonly_folders]
         self._secrets: set[str] = set()
         self._secrets_loaded_for: tuple = ()
 
     # ---- guards ---------------------------------------------------------------------
 
-    def _resolve(self, path: str, must_exist: bool = True) -> Path:
-        if not self.folders:
+    def describe(self) -> str:
+        """Plain-language summary of current permissions (told to Live when they change)."""
+        can = ["read"] + (["edit"] if self.allow_edit else []) + (["run programs"] if self.allow_run else [])
+        asks = [k for k, v in (("edits", self.allow_edit and self.ask_before_edit),
+                               ("running programs", self.allow_run and self.ask_before_run)) if v]
+        s = (f"You may {', '.join(can)} in: " + "; ".join(map(str, self.folders))
+             if self.folders else "No folders are shared.")
+        if asks:
+            s += f". Ask for on-screen approval before {' and '.join(asks)}"
+        if self.readonly_folders:
+            s += ". You may also read (not change) your own photos/videos in: " + "; ".join(map(str, self.readonly_folders))
+        return s + "."
+
+    def _resolve(self, path: str, must_exist: bool = True, write: bool = False) -> Path:
+        roots = self.folders + ([] if write else self.readonly_folders)
+        if not roots:
             raise PermissionError("No folders are shared with Alfred yet.")
         raw = Path(os.path.expandvars(str(path))).expanduser()
-        p = (raw if raw.is_absolute() else self.folders[0] / raw).resolve()
+        p = (raw if raw.is_absolute() else roots[0] / raw).resolve()
         if is_secret_path(p) or is_secret_path(raw):
             raise PermissionError("Refused: Alfred never touches .env files or other secret files.")
-        if not any(p == f or f in p.parents for f in self.folders):
+        if not any(p == f or f in p.parents for f in roots):
             raise PermissionError(f"Refused: {p} is outside the folders shared with Alfred.")
         if must_exist and not p.exists():
             raise FileNotFoundError(f"{p} does not exist")
@@ -123,7 +139,9 @@ class Workspace:
 
     def list_folder(self, path: str = "", depth: int = 1) -> str:
         if not path:
-            return "Shared folders:\n" + "\n".join(f"  {f}" for f in self.folders)
+            return ("Shared folders:\n" + "\n".join(f"  {f}" for f in self.folders)
+                    + ("\nRead-only (Alfred's own media):\n" + "\n".join(f"  {f}" for f in self.readonly_folders)
+                       if self.readonly_folders else ""))
         root = self._resolve(path)
         if root.is_file():
             return f"{root} is a file ({root.stat().st_size} bytes)"
@@ -205,7 +223,7 @@ class Workspace:
         new_text, which must match exactly once)."""
         if not self.allow_edit:
             return "Editing is off. Ask Yashwanth to switch on 'Alfred can edit files'."
-        p = self._resolve(path, must_exist=(mode == "replace"))
+        p = self._resolve(path, must_exist=(mode == "replace"), write=True)
         before = p.read_text(encoding="utf-8", errors="replace") if p.exists() else ""
         if mode == "append":
             after = before + content

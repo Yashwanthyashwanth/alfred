@@ -184,7 +184,9 @@ class GeminiLive:
             user=user, camera=CAMERA_NOTE.format(user=user) if self.camera else "") \
             + SCREEN_EXTRA.format(user=user) + WS_PROMPT.format(user=user) \
             + (EVENT_PROMPT.format(user=user) if self.record_events else "") \
-            + MEDIA_PROMPT.format(user=user)
+            + MEDIA_PROMPT.format(user=user) \
+            + ("\n\nCURRENT FILE PERMISSIONS: " + (self.workspace.describe() if self.workspace
+               else "file and program tools are switched off right now; they may be switched on later."))
         speech = types.SpeechConfig(
             voice_config=types.VoiceConfig(
                 prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=self.voice)),

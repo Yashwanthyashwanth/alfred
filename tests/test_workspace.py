@@ -83,3 +83,14 @@ def test_run_command_rules_and_secret_scrub(tmp_path):
 def test_mentions_secret():
     assert mentions_secret("type C:\\proj\\.env")
     assert not mentions_secret("pip install python-dotenv")
+
+
+def test_readonly_media_folders(tmp_path):
+    ws = _ws(tmp_path)
+    photos = tmp_path / "alfred-photos"
+    photos.mkdir()
+    (photos / "p.jpg").write_bytes(b"\xff\xd8 fake")
+    ws = Workspace([tmp_path / "proj"], readonly_folders=[photos], allow_edit=True, ask_before_edit=False)
+    assert "p.jpg" in ws.list_folder(str(photos))
+    assert "outside the folders" in run(call_tool(ws, "write_file", {"path": str(photos / "x.txt"), "content": "x"}))
+    assert "read (not change)" in ws.describe()

@@ -19,7 +19,10 @@ def workspace_from_config(state) -> Workspace | None:
     if not w.get("enabled", False):
         return None
     folders = [f for f in w.get("folders", []) if Path(f).exists()]
-    ws = Workspace(folders, allow_edit=bool(w.get("allow_edit", False)),
+    from ..vision.media import photos_dir, videos_dir
+    media = [p for p in (photos_dir(state.cfg), videos_dir(state.cfg),
+                         Path(state.cfg.data_dir) / "history") if p.exists()]
+    ws = Workspace(folders, readonly_folders=media, allow_edit=bool(w.get("allow_edit", False)),
                    allow_run=bool(w.get("allow_run", False)),
                    ask_before_edit=bool(w.get("ask_before_edit", True)),
                    ask_before_run=bool(w.get("ask_before_run", True)))
@@ -95,6 +98,9 @@ def build_files_panel(state) -> None:
         state.toolchat = None
         if state.live:
             state.live.workspace = ws
+            if state.live.session is not None:   # tell the running Live session right away
+                await state.live.note("Yashwanth just changed your file permissions. "
+                                      + (ws.describe() if ws else "File and program tools are now off."))
         if ws is None:
             note.set_text("Off: Alfred can't touch your files.")
         else:
