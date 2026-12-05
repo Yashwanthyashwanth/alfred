@@ -1,0 +1,78 @@
+# Copy to config.toml and edit. Secrets (API keys) go in .env, not here.
+
+[general]
+data_dir = "data"            # SQLite memory, keyframes, audio clips
+timezone = ""                # empty = your system's local time zone
+user_name = "Yashwanth"
+
+[brain]
+# One of: openai, ollama, groq, claude, chatgpt-plan, echo
+default = "ollama"          # local first; say "use openai" or "use claude" to switch
+fallback = []                # brains tried in order if the active one errors, e.g. ["openai"]
+# What to do when you speak Kannada while a small local model is active:
+#   "english"  -> local model answers in English
+#   "cloud"    -> that turn goes to the first cloud brain that is configured
+kannada_policy = "english"  # keep everything local by default
+history_turns = 8            # past turns sent with each request
+
+[brain.openai]
+model = "gpt-6-luna"         # cheap testing model; try gpt-6.1-terra for harder turns
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+
+[brain.ollama]
+model = "qwen3:4b"
+base_url = "http://localhost:11434/v1"
+
+[brain.groq]
+model = "llama-3.3-70b-versatile"
+base_url = "https://api.groq.com/openai/v1"
+api_key_env = "GROQ_API_KEY"
+
+[brain.claude]
+enabled = false              # off by default: it would draw on paid usage
+model = "claude-haiku-5-5"
+api_key_env = "ANTHROPIC_API_KEY"
+
+[brain.chatgpt-plan]
+# Uses the Codex CLI signed in with your ChatGPT plan. Slow (seconds per turn), no streaming.
+command = "codex"
+
+[memory]
+# Dense search is optional; BM25 + time filters work without it.
+embeddings = false
+embedding_model = "intfloat/multilingual-e5-small"
+top_k = 8
+
+[voice]
+# "always": answer everything you say. "wake": answer only when you say "Alfred".
+# Everything you say is stored in memory either way.
+mode = "wake"
+wake_words = ["alfred", "ಆಲ್ಫ್ರೆಡ್"]
+stt_model = "large-v3-turbo"  # faster-whisper model; "small" is faster on CPU
+stt_device = "auto"           # auto | cuda | cpu
+stt_compute_type = "auto"     # auto picks int8_float16 on GPU, int8 on CPU
+languages = ["kn", "en"]      # STT is restricted to these
+input_device = ""             # empty = Windows default mic; or a name/index from `alfred devices`
+output_device = ""
+vad_aggressiveness = 2        # 0-3, higher filters more noise
+silence_ms = 600              # pause that ends an utterance
+save_audio = true
+
+[tts]
+english = "kokoro"            # kokoro | none
+kokoro_model = "models/kokoro-v1.0.onnx"
+kokoro_voices = "models/voices-v1.0.bin"
+kokoro_voice = "bm_george"    # British male
+kannada = "indic-parler"      # indic-parler | none
+kannada_speaker = "Suresh"
+
+[vision]
+camera_index = 0
+fps = 2
+width = 1280
+height = 720
+keyframe_threshold = 0.08     # 0-1, how different a frame must be to keep it
+max_gap_s = 30                # keep at least one frame this often
+image_format = "avif"         # avif | jpeg
+caption_model = "qwen3-vl:4b-instruct"   # Ollama vision model for structured captions
