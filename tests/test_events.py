@@ -101,6 +101,7 @@ def test_lighting_change_alone_is_not_a_candidate():
 
 def test_save_event_stores_small_photo_and_memory(tmp_path):
     import cv2
+
     from alfred.vision.events import save_event
     store = MemoryStore(tmp_path / "m.db", tmp_path)
     jpg = cv2.imencode(".jpg", _scene(9, 720, 1280))[1].tobytes()

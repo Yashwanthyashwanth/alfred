@@ -122,6 +122,7 @@ class AppState:
     def start_image_index(self) -> None:
         """Index Alfred's pictures and shared folders in the background (new ones every 2 min)."""
         import threading
+
         from ..vision.image_index import ImageIndex
         from ..vision.media import photos_dir
         from ..vision.picker import Picker
@@ -961,6 +962,18 @@ def build_models_tab(state: AppState, brain_chip) -> None:
 
 def main(native: bool = True, port: int = 8765, show: bool = True, minimized: bool = False) -> None:
     state = AppState()
+
+    def safety_copy():   # memory.db is production data: one consistent snapshot a day
+        from ..memory.backup import daily_snapshot
+        try:
+            dd = Path(state.cfg.data_dir)
+            daily_snapshot(dd / "memory.db", dd / "backups", keep=int(state.cfg.get("backup.keep_days", 7)),
+                           max_total_gb=float(state.cfg.get("backup.max_total_gb", 5)),
+                           max_free_fraction=float(state.cfg.get("backup.max_free_fraction", 0.10)))
+        except Exception as e:
+            _log_error("daily snapshot", e)
+    import threading
+    threading.Thread(target=safety_copy, daemon=True, name="daily-snapshot").start()
 
     try:
         state.start_image_index()

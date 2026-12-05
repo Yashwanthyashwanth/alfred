@@ -130,6 +130,17 @@ def cmd_stats(args) -> None:
         print(f"{k:<12} {v}")
 
 
+def cmd_backup(args) -> None:
+    from .memory.backup import list_snapshots, snapshot
+    cfg = load_config(args.config)
+    dd = cfg.data_dir
+    if not args.list:
+        out = snapshot(dd / "memory.db", dd / "backups", tag=args.tag or "manual")
+        print(f"saved {out} ({out.stat().st_size / 1e6:.1f} MB, integrity ok)")
+    for p, mb in list_snapshots(dd / "backups")[:20]:
+        print(f"{p.name:48} {mb:8.1f} MB")
+
+
 def cmd_memory(args) -> None:
     from .assistant import Alfred
     from .memory.semantic import build_semantic
@@ -173,6 +184,7 @@ def cmd_app(args) -> None:
 
 def cmd_live(args) -> None:
     import asyncio
+
     from .live.gemini import GeminiLive
     cfg, alfred = _make_alfred(args)
     try:
@@ -335,6 +347,10 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("brains", help="list brains and whether each is ready").set_defaults(fn=cmd_brains)
     sub.add_parser("devices", help="list audio devices").set_defaults(fn=cmd_devices)
     sub.add_parser("stats", help="memory row counts").set_defaults(fn=cmd_stats)
+    s = sub.add_parser("backup", help="snapshot memory.db now (or --list snapshots)")
+    s.add_argument("--list", action="store_true")
+    s.add_argument("--tag", default="", help="label, e.g. before-migration")
+    s.set_defaults(fn=cmd_backup)
     s = sub.add_parser("memory", help="memory index per embedding model: status, index, reembed, drop")
     s.add_argument("action", nargs="?", default="status", choices=["status", "index", "reembed", "drop"])
     s.add_argument("model", nargs="?", default="", help="e.g. e5-small@384 or gemini-embedding-2@768")

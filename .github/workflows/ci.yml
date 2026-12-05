@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[vision,dev,app,gemini]" tzdata ruff
+      - name: Lint
+        run: ruff check src tests
+      - name: Unit tests (no camera, mic, GPU, network or real data)
+        run: pytest -q
+      - name: Config keys documented
+        run: python scripts/check_config_docs.py
+      - name: Docs updated with code
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            python scripts/check_docs.py "origin/${{ github.base_ref }}" HEAD
+          else
+            python scripts/check_docs.py "${{ github.event.before }}" HEAD || \
+              [ "${{ github.event.before }}" = "0000000000000000000000000000000000000000" ]
+          fi
+
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: .env never committed
+        run: |
+          if git ls-files | grep -E '(^|/)\.env$'; then echo ".env is tracked!"; exit 1; fi

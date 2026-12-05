@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import re
 import threading
-import time
 from pathlib import Path
 
 import numpy as np
@@ -74,7 +73,7 @@ class ImageIndex:
             emb = self.models.clip_image(img)
             people = []
             if self.people is not None:
-                for femb, crop in self.models.faces(img):
+                for femb, _crop in self.models.faces(img):
                     pid, _, _ = self.people.identify(femb, None, learn=False, create=False)
                     people.append(str(pid) if pid else "?")
             with self.store._lock, self.store.conn:

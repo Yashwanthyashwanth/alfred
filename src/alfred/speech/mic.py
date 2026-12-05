@@ -113,8 +113,9 @@ class Microphone:
 
 def save_audio(audio: np.ndarray, path) -> str:
     """Store speech as Ogg Opus (~24 kbps); fall back to FLAC if libsndfile lacks Opus."""
-    import soundfile as sf
     from pathlib import Path
+
+    import soundfile as sf
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     try:

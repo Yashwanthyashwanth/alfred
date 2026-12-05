@@ -68,7 +68,7 @@ claude = [
     "anthropic>=0.40",
 ]
 all = ["alfred[voice,vision,embeddings,claude,gemini,app]"]
-dev = ["pytest>=8", "tzdata; sys_platform == 'win32'"]   # Windows has no IANA tz database
+dev = ["pytest>=8", "tzdata; sys_platform == 'win32'", "ruff>=0.17", "pre-commit>=4"]   # Windows has no IANA tz database
 
 [project.scripts]
 alfred = "alfred.cli:main"
@@ -82,3 +82,11 @@ packages = ["src/alfred"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 150
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B"]
+ignore = ["E741", "B905"]   # short names like l/O in maths; zip() lengths are checked by hand

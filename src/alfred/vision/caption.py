@@ -44,6 +44,7 @@ def _image_b64(path: Path) -> str:
     if path.suffix.lower() == ".avif":
         # Ollama's image decoder may not take AVIF; send JPEG instead
         import io
+
         from PIL import Image
         buf = io.BytesIO()
         Image.open(path).convert("RGB").save(buf, "JPEG", quality=90)

@@ -35,6 +35,7 @@ SCHEMA = {"type": "object", "properties": {
 def contact_sheet(paths: list[Path]) -> bytes:
     """Numbered grid of thumbnails as one JPEG."""
     import cv2
+
     from .history import load_frame
     rows = (len(paths) + COLS - 1) // COLS
     sheet = np.full((rows * CELL, COLS * CELL, 3), 20, np.uint8)

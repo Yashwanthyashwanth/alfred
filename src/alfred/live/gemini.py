@@ -13,11 +13,11 @@ Audio and camera frames leave the laptop (to Google). Needs GEMINI_API_KEY in .e
 from __future__ import annotations
 
 import asyncio
-import re
-from pathlib import Path
 import os
+import re
 import threading
 import time
+from pathlib import Path
 
 import numpy as np  # noqa: F401  (also used for event frames)
 
@@ -29,9 +29,9 @@ from ..tools.workspace import TOOLS as WS_TOOLS
 from ..tools.workspace import call_tool
 
 WS_TOOL_NAMES = {name for name, *_ in WS_TOOLS}
+from ..display.client import DISPLAY_PROMPT, DISPLAY_TOOL_NAMES, DISPLAY_TOOLS, call_display_tool  # noqa: E402
 from ..memory.facts import FACT_TOOL_NAMES, FACT_TOOLS  # noqa: E402
 from ..vision.control import MEDIA_PROMPT, MEDIA_TOOL_NAMES, MEDIA_TOOLS  # noqa: E402
-from ..display.client import DISPLAY_PROMPT, DISPLAY_TOOL_NAMES, DISPLAY_TOOLS, call_display_tool  # noqa: E402
 
 MIC_RATE = 16000
 OUT_RATE = 24000
@@ -296,6 +296,7 @@ class GeminiLive:
         """Cheap local gate on the frames Gemini already sees; on a settled new scene, ask the
         same Live model (silently) whether it is worth a diary entry."""
         import cv2
+
         from ..vision.events import SceneGate, _tiny
         if self._gate is None:
             self._gate = SceneGate(threshold=0.06, settle_frames=3, settle_max=0.04, cooldown_s=20)

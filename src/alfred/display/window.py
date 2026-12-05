@@ -12,7 +12,6 @@ import html
 import json
 import mimetypes
 import threading
-import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path

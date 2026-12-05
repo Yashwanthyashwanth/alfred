@@ -13,7 +13,7 @@ def test_news_page_escapes_and_links():
 def test_tool_declarations_are_well_formed():
     names = [n for n, *_ in DISPLAY_TOOLS]
     assert len(names) == len(set(names))
-    for name, desc, props, req in DISPLAY_TOOLS:
+    for _name, desc, props, req in DISPLAY_TOOLS:
         assert desc and all(r in props for r in req)
 
 

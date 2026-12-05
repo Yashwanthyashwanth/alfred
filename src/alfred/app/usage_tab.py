@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+
 from nicegui import run, ui
 
 from ..usage import day_start, month_start, projected_month

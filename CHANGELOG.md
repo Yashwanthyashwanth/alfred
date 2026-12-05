@@ -1,0 +1,32 @@
+# Changelog
+
+Newest first. Every user-visible change gets a line here in the same commit.
+
+## 2026-12-06
+
+| Change | Area |
+| --- | --- |
+| Dev process: `CLAUDE.md`, full docs set, CI (tests, lint, docs and config checks, secret scan), pre-commit, PR template, LF line endings | Process |
+| Daily consistent snapshot of `memory.db` (7 days, capped at 5 GB / 10% free disk) and `alfred backup` | Data safety |
+| `ALFRED_DATA_DIR` points Alfred at a separate data folder for tests | Data safety |
+| Meaning search with vectors tagged by model (Gemini Embedding 2 + local e5), actions remembered, session summaries, facts by meaning, `alfred memory` | Memory |
+
+## 2026-12-05
+
+| Change | Area |
+| --- | --- |
+| Corrections saved as facts; look-and-reason picture search (contact sheet + Flash-Lite); misheard file names matched; people in Live recognised and introduced | Memory, vision |
+| Wake word "Alfred", start at login, end conversation / camera off by voice, label photos | Live |
+| Display window fixes: specific files, bring to front, scroll, click links, half-screen sizes | Display |
+| Scene analysis: objects, activities and faces on the GPU; People card with name, merge and forget | Vision |
+| Presentation window: photos, news, web, YouTube; volume and brightness | Display |
+| Folder permissions picked up by Live immediately; Alfred can read its own photos | Files |
+| Default Gemini text model switched to 3.5 Flash-Lite | Models |
+| Camera history (AVIF), photos to Pictures\alfred-photos, video recording with sound | Camera |
+| Event diary fixes (no overlapping watchers, local judge unloaded); Live keeps the diary itself | Camera |
+| Files & programs with approvals and `.env` protection; screen handover with optional control | Tools |
+| Usage & cost tracking per model call | Usage |
+| Desktop app; Gemini Live voice with camera; reconnects and half-duplex | App, Live |
+| Kannada speech routed to a Kannada-trained Whisper | Local voice |
+| One-command install with an auto-updating `alfred` launcher | Setup |
+| Proof of concept: switchable brain, event-log memory, voice loop, camera keyframes | Core |

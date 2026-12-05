@@ -77,7 +77,8 @@ save_audio = true
 model = "gemini-4-live"
 voice = "Charon"              # a Gemini prebuilt voice; e.g. Charon, Kore, Puck, Fenrir
 language_code = ""            # empty = follow the speaker (Kannada or English); or "kn", "en-IN"
-record_events = true          # Live records diary events (calls, visitors, activities) itself`nhalf_duplex = true            # ignore the mic while Alfred talks; false = interrupt freely (headphones)
+record_events = true          # Live records diary events (calls, visitors, activities) itself
+half_duplex = true            # ignore the mic while Alfred talks; false = interrupt freely (headphones)
 api_key_env = "GEMINI_API_KEY"
 
 [workspace]
@@ -122,6 +123,12 @@ faces = true                 # recognise people; unknown faces stay unnamed unti
 [events]
 # Event diary: which vision model judges whether a camera change is significant.
 model = "gemini:gemini-3.5-flash-lite"   # or "ollama:qwen3-vl:4b-instruct" to stay local
+
+[backup]
+# Daily consistent snapshot of memory.db into data\backups (media files are not copied).
+keep_days = 7
+max_total_gb = 5              # never more than this in automatic snapshots...
+max_free_fraction = 0.10      # ...or this share of the free disk space (always keeps the newest)
 
 [tts]
 english = "kokoro"            # kokoro | none

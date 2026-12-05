@@ -1,0 +1,26 @@
+# pre-commit install   (once)   ·   runs on every commit
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.6
+    hooks:
+      - id: ruff
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: check-added-large-files
+        args: ["--maxkb=2000"]
+      - id: check-toml
+      - id: end-of-file-fixer
+  - repo: local
+    hooks:
+      - id: no-env-file
+        name: never commit .env
+        entry: python -c "import sys; bad=[f for f in sys.argv[1:] if f.replace('\\','/').split('/')[-1]=='.env']; sys.exit(1 if bad else 0)"
+        language: system
+        pass_filenames: true
+      - id: config-documented
+        name: config keys documented
+        entry: python scripts/check_config_docs.py
+        language: system
+        pass_filenames: false
+        files: ^(config\.example\.toml|docs/configuration\.md)$
