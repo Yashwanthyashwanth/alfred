@@ -75,6 +75,16 @@ language_code = ""            # empty = follow the speaker (Kannada or English);
 half_duplex = true            # ignore the mic while Alfred talks; false = interrupt freely (headphones)
 api_key_env = "GEMINI_API_KEY"
 
+[workspace]
+# Folders Alfred may read (and, if allowed, edit and run programs in) without seeing the screen.
+# .env files and other secrets are never read. Set these from the app's Files & programs card.
+enabled = false
+folders = []
+allow_edit = false
+allow_run = false
+ask_before_edit = true
+ask_before_run = true
+
 [screen]
 # Windows whose title contains any of these are never shared with Alfred (on top of the
 # built-in rule that .env files are never shown).

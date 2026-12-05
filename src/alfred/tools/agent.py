@@ -1,0 +1,117 @@
+"""Typed chat with tools: Gemini (text) + memory search + file/program tools.
+
+Used by the app when you type to Alfred while Live voice is off and the chat brain is Gemini.
+Loops until the model stops calling tools (max 12 steps), logging each model call.
+"""
+
+from __future__ import annotations
+
+import os
+import time
+
+from ..assistant import PERSONA
+from ..memory import format_evidence
+from ..usage import tokens_from_gemini
+from .workspace import TOOL_PROMPT, TOOLS, call_tool
+
+MAX_STEPS = 12
+
+
+def _declarations(types):
+    decls = [types.FunctionDeclaration(
+        name="memory_search",
+        description="Search Alfred's long-term memory of past conversations and camera events.",
+        parameters=types.Schema(type="OBJECT", properties={
+            "query": types.Schema(type="STRING", description="what to look for")},
+            required=["query"]))]
+    for name, desc, props, req in TOOLS:
+        decls.append(types.FunctionDeclaration(
+            name=name, description=desc,
+            parameters=types.Schema(type="OBJECT", properties={
+                k: types.Schema(type=typ, description=d) for k, (typ, d) in props.items()},
+                required=req)))
+    return [types.Tool(function_declarations=decls)]
+
+
+class ToolChat:
+    def __init__(self, alfred, workspace, on_tool=lambda text: None):
+        from google import genai
+        self.alfred = alfred
+        self.workspace = workspace
+        self.on_tool = on_tool
+        cfg = alfred.cfg
+        self.model = cfg.get("brain.gemini.model", "gemini-3.8-flash")
+        # tried in order when a model is overloaded (503) or rate-limited (429)
+        self.fallbacks = list(cfg.get("brain.gemini.fallback_models",
+                                      ["gemini-3.5-flash-lite", "gemini-3.5-flash"]))
+        key = os.environ.get(cfg.get("brain.gemini.api_key_env", "GEMINI_API_KEY"))
+        if not key:
+            raise RuntimeError("set GEMINI_API_KEY in .env")
+        self.client = genai.Client(api_key=key, http_options={"timeout": 25_000, "retry_options": {"attempts": 1}})
+        self._busy_until: dict[str, float] = {}   # model -> skip it until this time
+        self.history = []   # google.genai Content objects
+
+    async def _generate(self, config):
+        from google.genai import errors
+        last = None
+        order = [self.model] + [m for m in self.fallbacks if m != self.model]
+        ready = [m for m in order if self._busy_until.get(m, 0) < time.time()] or order
+        for model in ready:
+            try:
+                r = await self.client.aio.models.generate_content(
+                    model=model, contents=self.history[-40:], config=config)
+                return r, model
+            except (errors.ServerError, errors.ClientError) as e:
+                if getattr(e, "code", None) not in (429, 500, 503, 504):
+                    raise
+                last = e
+                self._busy_until[model] = time.time() + 600   # leave it alone for 10 minutes
+                self.alfred.usage.record("gemini", model, "chat_tools", status=f"error {e.code}",
+                                         request="(overloaded, trying next model)")
+        raise RuntimeError(f"all Gemini models are busy right now: {last}")
+
+    async def ask(self, text: str) -> str:
+        from google.genai import types
+        user = self.alfred.cfg.get("general.user_name", "sir")
+        system = (PERSONA.format(user=user, now=time.strftime("%A %d %B %Y, %H:%M"))
+                  .replace("Replies are spoken aloud, so keep them short (one to three sentences), "
+                           "with no markdown, lists or emoji.", "Replies are shown as text; be concise.")
+                  + TOOL_PROMPT.format(user=user))
+        config = types.GenerateContentConfig(system_instruction=system, tools=_declarations(types),
+                                             temperature=0.3)
+        self.alfred.log(text, "me")
+        self.history.append(types.Content(role="user", parts=[types.Part(text=text)]))
+        reply = ""
+        for _ in range(MAX_STEPS):
+            t0 = time.perf_counter()
+            r, model = await self._generate(config)
+            self.alfred.usage.record("gemini", model, "chat_tools",
+                                     tokens_from_gemini(r.usage_metadata),
+                                     duration_ms=(time.perf_counter() - t0) * 1000,
+                                     request=text, response=(r.text or "")[:500] if not r.function_calls else
+                                     "tools: " + ", ".join(fc.name for fc in r.function_calls))
+            content = r.candidates[0].content if r.candidates else None
+            if content is None:
+                break
+            self.history.append(content)
+            calls = r.function_calls or []
+            if not calls:
+                reply = (r.text or "").strip()
+                break
+            parts = []
+            for fc in calls:
+                args = dict(fc.args or {})
+                self.on_tool(f"{fc.name} {args.get('path') or args.get('command') or args.get('query') or ''}")
+                if fc.name == "memory_search":
+                    evs = self.alfred.retriever.search(args.get("query", ""), top_k=8)
+                    result = format_evidence(evs) or "No matching memories."
+                else:
+                    result = await call_tool(self.workspace, fc.name, args)
+                parts.append(types.Part.from_function_response(name=fc.name,
+                                                               response={"result": result}))
+            self.history.append(types.Content(role="user", parts=parts))
+        else:
+            reply = reply or "I stopped after many steps; tell me if I should continue."
+        if reply:
+            self.alfred.log(reply, "alfred")
+        return reply

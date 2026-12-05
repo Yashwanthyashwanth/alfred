@@ -22,6 +22,11 @@ import numpy as np
 from ..assistant import PERSONA, Alfred
 from ..brain import is_kannada
 from ..memory import format_evidence
+from ..tools.workspace import TOOL_PROMPT as WS_PROMPT
+from ..tools.workspace import TOOLS as WS_TOOLS
+from ..tools.workspace import call_tool
+
+WS_TOOL_NAMES = {name for name, *_ in WS_TOOLS}
 
 MIC_RATE = 16000
 OUT_RATE = 24000
@@ -119,6 +124,7 @@ class GeminiLive:
         self.out = out
         self.frame_source = frame_source
         self.controller = None   # app.screen.Controller when the screen is shared
+        self.workspace = None    # tools.workspace.Workspace when folders are shared
         self.on_event = on_event or (lambda kind, data: None)
         self.muted = False
         self.session = None
@@ -149,7 +155,7 @@ class GeminiLive:
         now = time.strftime("%A %d %B %Y, %H:%M")
         system = PERSONA.format(user=user, now=now) + LIVE_EXTRA.format(
             user=user, camera=CAMERA_NOTE.format(user=user) if self.camera else "") \
-            + SCREEN_EXTRA.format(user=user)
+            + SCREEN_EXTRA.format(user=user) + WS_PROMPT.format(user=user)
         speech = types.SpeechConfig(
             voice_config=types.VoiceConfig(
                 prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=self.voice)),
@@ -167,7 +173,7 @@ class GeminiLive:
                 parameters=types.Schema(type="OBJECT", properties={
                     k: types.Schema(type=typ, description=d) for k, (typ, d) in props.items()},
                     required=req))
-            for name, desc, props, req in CONTROL_TOOLS])
+            for name, desc, props, req in CONTROL_TOOLS + WS_TOOLS])
         return types.LiveConnectConfig(
             response_modalities=["AUDIO"],
             system_instruction=system,
@@ -281,6 +287,9 @@ class GeminiLive:
                         self.out(f"  [memory_search: {q}]")
                         self.on_event("tool", q)
                         result = await asyncio.to_thread(self._memory_search, q)
+                    elif fc.name in WS_TOOL_NAMES:
+                        self.on_event("tool", f"{fc.name} {args.get('path') or args.get('command') or ''}")
+                        result = await call_tool(self.workspace, fc.name, args)
                     elif fc.name in ("click", "type_text", "press_keys", "scroll"):
                         if self.controller is None:
                             result = "No screen is shared. Ask to share a window or the screen first."

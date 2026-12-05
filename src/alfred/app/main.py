@@ -70,6 +70,8 @@ class AppState:
         self.share = None
         self.controller = None
         self.actions: list[str] = []
+        self.workspace = None   # tools.workspace.Workspace, set by the Files & programs card
+        self.toolchat = None    # tools.agent.ToolChat for typed chat with tools
         import re as _re
         extra = self.cfg.get("screen.blocked_titles", ["api key", "password"])
         self._blocked_re = _re.compile("|".join(_re.escape(p) for p in extra), _re.I) if extra else None
@@ -336,6 +338,10 @@ def build(state: AppState) -> None:
                         share_img.set_source("")
                 ui.timer(1.0, refresh_share)
 
+            # ---------------------------------------------------- files & programs
+            from .files_panel import build_files_panel
+            build_files_panel(state)
+
             # ---------------------------------------------------- laptop
             with ui.card().classes("alfred-card w-full"):
                 ui.label("Laptop").classes("text-lg font-medium")
@@ -463,7 +469,8 @@ def build(state: AppState) -> None:
                         def add_msg(who: str, text: str):
                             with log_col:
                                 if who == "tool":
-                                    ui.label(f"🔎 searched memory: {text}").classes("spec italic")
+                                    ui.label(f"🔧 {text}" if not text.startswith(("memory", "where", "what"))
+                                             else f"🔎 searched memory: {text}").classes("spec italic")
                                 elif who == "action":
                                     ui.label(f"🖱 {text}").classes("spec italic")
                                 else:
@@ -502,6 +509,19 @@ def build(state: AppState) -> None:
                                     return
                                 add_msg("user", text)
                                 t0 = time.perf_counter()
+                                if state.workspace is not None and state.alfred.brains.active == "gemini":
+                                    from ..tools.agent import ToolChat
+                                    try:
+                                        if state.toolchat is None:
+                                            state.toolchat = ToolChat(
+                                                state.alfred, state.workspace,
+                                                on_tool=lambda s: add_msg("tool", s))
+                                        reply = await state.toolchat.ask(text)
+                                    except Exception as e:
+                                        reply = f"(error: {e})"
+                                    net["chat"].set_text(f"{time.perf_counter() - t0:.1f} s (gemini + tools)")
+                                    add_msg("alfred", reply)
+                                    return
 
                                 def answer():
                                     turn = state.alfred.respond(text)
@@ -549,6 +569,7 @@ def build(state: AppState) -> None:
                             state.live.muted = mute.value
                             state.live.half_duplex = not phones.value
                             state.live.controller = state.controller
+                            state.live.workspace = state.workspace
                             state.live.camera = True  # always stream: camera or shared screen
                             live_btn.set_text("Stop Live voice")
                             live_btn.props("color=negative")
