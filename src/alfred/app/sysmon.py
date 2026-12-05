@@ -48,15 +48,23 @@ class _Gpu:
     def sample(self) -> dict:
         if not self.handle:
             return {}
+        # On laptops the NVIDIA GPU sleeps when idle (hybrid graphics), and NVML then answers
+        # some queries with "Unknown Error". Treat each reading as optional.
         nv = self.nv
-        mem = nv.nvmlDeviceGetMemoryInfo(self.handle)
-        util = nv.nvmlDeviceGetUtilizationRates(self.handle)
-        try:
-            temp = nv.nvmlDeviceGetTemperature(self.handle, nv.NVML_TEMPERATURE_GPU)
-        except Exception:
-            temp = None
-        return {"util": util.gpu, "vram_used_gb": mem.used / GB, "vram_total_gb": mem.total / GB,
-                "temp_c": temp}
+
+        def safe(fn, *a):
+            try:
+                return fn(self.handle, *a)
+            except Exception:
+                return None
+
+        mem = safe(nv.nvmlDeviceGetMemoryInfo)
+        util = safe(nv.nvmlDeviceGetUtilizationRates)
+        temp = safe(nv.nvmlDeviceGetTemperature, nv.NVML_TEMPERATURE_GPU)
+        if mem is None:
+            return {}
+        return {"util": util.gpu if util is not None else 0,
+                "vram_used_gb": mem.used / GB, "vram_total_gb": mem.total / GB, "temp_c": temp}
 
 
 @dataclass
