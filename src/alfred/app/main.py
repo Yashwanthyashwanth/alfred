@@ -77,6 +77,8 @@ class AppState:
                                 dd / "frames", dd / "thumbs", dd / "events"],
             extra_roots=lambda: list(self.workspace.folders) if self.workspace else [])
         self.display.on_action = lambda text: self.actions.append(text)
+        self.analyzer = None          # vision.analysis.SceneAnalyzer, created when enabled
+        self.scene_changes: list[str] = []
         self.live = None
         self.live_task: asyncio.Task | None = None
         self.hist = {k: deque(maxlen=HISTORY) for k in ("t", "cpu", "ram", "gpu", "vram")}
@@ -319,6 +321,10 @@ def build(state: AppState) -> None:
                         state.new_events.clear()
                         draw_events()
                 ui.timer(1.0, refresh_events)
+
+            # ---------------------------------------------------- what Alfred notices
+            from .people_panel import build_people_panel
+            build_people_panel(state)
 
             # ---------------------------------------------------- screen
             with ui.card().classes("alfred-card w-full") as share_card:
@@ -813,6 +819,8 @@ def main(native: bool = True, port: int = 8765, show: bool = True) -> None:
         if state.media.recorder and state.media.recorder.recording:
             state.media.stop_recording()   # finish the MP4 properly
         state.history.stop()
+        if state.analyzer:
+            state.analyzer.stop()
         state.camera.stop()
         state.display.close()
     app.on_shutdown(shutdown)

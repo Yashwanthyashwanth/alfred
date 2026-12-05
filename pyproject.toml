@@ -57,6 +57,12 @@ app = [
     "pycaw>=20240210; sys_platform == 'win32'",          # laptop volume
     "screen-brightness-control>=0.20",                    # laptop brightness
 ]
+# Local scene analysis: objects (YOLO-World), activity tags (CLIP), faces (OpenCV YuNet/SFace).
+# Install PyTorch for CUDA first (see README) so these don't pull a CPU-only torch.
+analysis = [
+    "ultralytics>=8.3",
+    "clip @ git+https://github.com/ultralytics/CLIP.git",
+]
 claude = [
     "anthropic>=0.40",
 ]

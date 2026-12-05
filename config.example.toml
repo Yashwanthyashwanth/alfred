@@ -102,6 +102,12 @@ heartbeat_s = 600
 photos_dir = ""
 videos_dir = ""
 
+[analysis]
+# Every second while the camera is on: objects, activity and people, on the local GPU.
+# Only appearances/departures are written to memory. Face models go in models\ (see README).
+enabled = true
+faces = true                 # recognise people; unknown faces stay unnamed until you name them
+
 [events]
 # Event diary: which vision model judges whether a camera change is significant.
 model = "gemini:gemini-3.5-flash-lite"   # or "ollama:qwen3-vl:4b-instruct" to stay local
