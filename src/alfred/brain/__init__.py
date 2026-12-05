@@ -24,7 +24,7 @@ def is_kannada(text: str) -> bool:
 def build_brains(cfg: Config) -> dict[str, Brain]:
     b = cfg.section("brain")
     oa, ol, gq = b.get("openai", {}), b.get("ollama", {}), b.get("groq", {})
-    cl, cx = b.get("claude", {}), b.get("chatgpt-plan", {})
+    cl, cx, gm = b.get("claude", {}), b.get("chatgpt-plan", {}), b.get("gemini", {})
     return {
         "openai": OpenAICompatBrain("openai", oa.get("model", "gpt-6-luna"),
                                     oa.get("base_url", "https://api.openai.com/v1"),
@@ -38,6 +38,10 @@ def build_brains(cfg: Config) -> dict[str, Brain]:
         "claude": ClaudeBrain(cl.get("model", "claude-haiku-5-5"),
                               cl.get("api_key_env", "ANTHROPIC_API_KEY"),
                               bool(cl.get("enabled", False))),
+        "gemini": OpenAICompatBrain("gemini", gm.get("model", "gemini-3.8-flash"),
+                                    gm.get("base_url",
+                                           "https://generativelanguage.googleapis.com/v1beta/openai/"),
+                                    gm.get("api_key_env", "GEMINI_API_KEY")),
         "chatgpt-plan": CodexBrain(cx.get("command", "codex")),
         "echo": EchoBrain(),
     }
@@ -48,6 +52,7 @@ _ALIASES = {
     "local": "ollama", "offline": "ollama", "ollama": "ollama", "ಲೋಕಲ್": "ollama",
     "openai": "openai", "open ai": "openai", "chatgpt": "openai", "gpt": "openai", "cloud": "openai",
     "claude": "claude", "anthropic": "claude",
+    "gemini": "gemini", "google": "gemini",
     "groq": "groq", "codex": "chatgpt-plan", "chatgpt plan": "chatgpt-plan", "plan": "chatgpt-plan",
     "echo": "echo", "test": "echo",
 }

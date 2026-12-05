@@ -6,7 +6,7 @@ timezone = ""                # empty = your system's local time zone
 user_name = "Yashwanth"
 
 [brain]
-# One of: openai, ollama, groq, claude, chatgpt-plan, echo
+# One of: openai, ollama, gemini, groq, claude, chatgpt-plan, echo
 default = "ollama"          # local first; say "use openai" or "use claude" to switch
 fallback = []                # brains tried in order if the active one errors, e.g. ["openai"]
 # What to do when you speak Kannada while a small local model is active:
@@ -28,6 +28,11 @@ base_url = "http://localhost:11434/v1"
 model = "llama-3.3-70b-versatile"
 base_url = "https://api.groq.com/openai/v1"
 api_key_env = "GROQ_API_KEY"
+
+[brain.gemini]
+model = "gemini-3.8-flash"     # text chat through Gemini (uses GEMINI_API_KEY)
+base_url = "https://generativelanguage.googleapis.com/v1beta/openai/"
+api_key_env = "GEMINI_API_KEY"
 
 [brain.claude]
 enabled = false              # off by default: it would draw on paid usage

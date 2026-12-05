@@ -130,6 +130,11 @@ def cmd_stats(args) -> None:
         print(f"{k:<12} {v}")
 
 
+def cmd_app(args) -> None:
+    from .app.main import main as app_main
+    app_main(native=not args.browser, port=args.port)
+
+
 def cmd_live(args) -> None:
     import asyncio
     from .live.gemini import GeminiLive
@@ -267,7 +272,7 @@ def cmd_voice(args) -> None:
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="alfred", description="Alfred, your local butler")
     p.add_argument("--config", help="path to config.toml (default ./config.toml)")
-    sub = p.add_subparsers(dest="cmd", required=True)
+    sub = p.add_subparsers(dest="cmd")
 
     s = sub.add_parser("chat", help="text conversation (no mic needed)")
     s.add_argument("--brain")
@@ -294,6 +299,10 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("brains", help="list brains and whether each is ready").set_defaults(fn=cmd_brains)
     sub.add_parser("devices", help="list audio devices").set_defaults(fn=cmd_devices)
     sub.add_parser("stats", help="memory row counts").set_defaults(fn=cmd_stats)
+    s = sub.add_parser("app", help="open the Alfred desktop app")
+    s.add_argument("--browser", action="store_true", help="open in the web browser instead")
+    s.add_argument("--port", type=int, default=8765)
+    s.set_defaults(fn=cmd_app)
     s = sub.add_parser("live", help="real-time voice (and camera) through Gemini Live; "
                                     "audio/video go to Google")
     s.add_argument("--camera", action="store_true", help="also stream the webcam (1 frame/s)")
@@ -307,6 +316,8 @@ def main(argv: list[str] | None = None) -> None:
             sys.stdout.reconfigure(encoding="utf-8")
         except Exception:
             pass
+    if args.cmd is None:  # plain `alfred` opens the desktop app
+        args = p.parse_args(["app"] + (argv or []))
     args.fn(args)
 
 

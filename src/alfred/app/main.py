@@ -1,0 +1,448 @@
+"""`alfred app`: the desktop window.
+
+Left: camera preview, laptop resources, network. Right: the conversation (Gemini Live voice
+or text chat with the selected brain) and a Models tab to pick what runs each activity.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import time
+from collections import deque
+
+import httpx
+from nicegui import app, run, ui
+
+from ..assistant import Alfred
+from ..brain import BrainError
+from ..config import load_config
+from .camera import CameraFeed
+from .netmon import ENDPOINTS, latency, speed_test
+from .settings import save_settings
+from .sysmon import SysMon
+
+LIVE_MODELS = ["gemini-4-live", "gemini-3.8-live", "gemini-3.8-live-extended-thinking"]
+LIVE_VOICES = ["Charon", "Kore", "Puck", "Fenrir", "Aoede", "Orus", "Leda", "Zephyr"]
+LANGS = {"": "Follow my language (Kannada / English)", "kn": "Kannada", "en-IN": "English (India)",
+         "en-US": "English (US)", "en-GB": "English (UK)"}
+BRAIN_MODELS = {
+    "ollama": None,  # filled from the local Ollama install
+    "gemini": ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-pro"],
+    "openai": ["gpt-6-luna", "gpt-6.1-terra"],
+    "groq": ["llama-3.3-70b-versatile"],
+    "claude": ["claude-haiku-5-5", "claude-sonnet-5-5"],
+}
+HISTORY = 60  # seconds of resource history in the charts
+
+CSS = """
+body { background: #0f1115; }
+.alfred-card { background: #171a21 !important; border: 1px solid #262b36; border-radius: 14px; }
+.metric-label { color: #8b93a7; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; }
+.metric-value { color: #e8ebf2; font-size: 20px; font-weight: 600; }
+.spec { color: #c3c9d6; font-size: 13px; }
+"""
+
+
+class AppState:
+    def __init__(self):
+        self.cfg = load_config()
+        self.alfred = Alfred(self.cfg)
+        self.sysmon = SysMon()
+        self.specs = self.sysmon.specs()
+        v = self.cfg.section("vision")
+        self.camera = CameraFeed(int(v.get("camera_index", 0)), int(v.get("width", 1280)),
+                                 int(v.get("height", 720)))
+        self.live = None
+        self.live_task: asyncio.Task | None = None
+        self.hist = {k: deque(maxlen=HISTORY) for k in ("t", "cpu", "ram", "gpu", "vram")}
+        self.latencies: deque[float] = deque(maxlen=20)
+        self.chat_ms: float | None = None
+
+    def reload(self, cfg):
+        self.cfg = cfg
+        brain = self.alfred.brains.active
+        self.alfred = Alfred(cfg)
+        if brain in self.alfred.brains.brains and brain != cfg.get("brain.default"):
+            self.alfred.brains.switch(cfg.get("brain.default", brain))
+
+
+def _ollama_models(cfg) -> list[str]:
+    base = cfg.get("brain.ollama.base_url", "http://localhost:11434/v1").rsplit("/v1", 1)[0]
+    try:
+        r = httpx.get(f"{base}/api/tags", timeout=2)
+        return sorted(m["name"] for m in r.json().get("models", []))
+    except Exception:
+        return []
+
+
+def build(state: AppState) -> None:
+    ui.add_css(CSS)
+    ui.dark_mode(True)
+    ui.colors(primary="#6c8cff")
+
+    # ---------------------------------------------------------------- header
+    with ui.header().classes("items-center justify-between bg-[#12151b] border-b border-[#262b36]"):
+        with ui.row().classes("items-center gap-3"):
+            ui.icon("support_agent", size="28px").classes("text-[#6c8cff]")
+            ui.label("Alfred").classes("text-xl font-semibold")
+        with ui.row().classes("items-center gap-2"):
+            live_chip = ui.chip("Live: off", icon="mic_off").props("outline color=grey")
+            brain_chip = ui.chip(f"Chat brain: {state.alfred.brains.active}",
+                                 icon="psychology").props("outline color=primary")
+
+    with ui.row().classes("w-full no-wrap gap-4 p-4 items-start"):
+        # ============================================================ left column
+        with ui.column().classes("w-[42%] gap-4"):
+            # ---------------------------------------------------- camera
+            with ui.card().classes("alfred-card w-full"):
+                with ui.row().classes("w-full items-center justify-between"):
+                    ui.label("Camera").classes("text-lg font-medium")
+                    with ui.row().classes("items-center gap-2"):
+                        mirror = ui.switch("Mirror", value=True)
+                        cam_switch = ui.switch("On", value=False)
+                cam_img = ui.interactive_image().classes("w-full rounded-lg bg-black min-h-[240px]")
+                cam_note = ui.label("Camera is off. Turn it on to see yourself.").classes("spec")
+
+                def toggle_cam(e):
+                    if e.value:
+                        state.camera.start()
+                        cam_note.set_text("Starting camera...")
+                    else:
+                        state.camera.stop()
+                        cam_img.set_source("")
+                        cam_note.set_text("Camera is off.")
+                cam_switch.on_value_change(toggle_cam)
+
+                def refresh_cam():
+                    if not state.camera.running:
+                        if state.camera.error:
+                            cam_note.set_text(state.camera.error)
+                            cam_switch.value = False
+                        return
+                    jpg = state.camera.jpeg(max_side=960, quality=70, mirror=mirror.value)
+                    if jpg:
+                        cam_img.set_source("data:image/jpeg;base64," + base64.b64encode(jpg).decode())
+                        sending = state.live is not None and state.live.camera
+                        cam_note.set_text("Alfred can see this (1 frame per second goes to Gemini)."
+                                          if sending else "Preview only. Alfred sees it when Live "
+                                          "is running with 'Let Alfred see' on.")
+                ui.timer(0.1, refresh_cam)
+
+            # ---------------------------------------------------- laptop
+            with ui.card().classes("alfred-card w-full"):
+                ui.label("Laptop").classes("text-lg font-medium")
+                s = state.specs
+                g = s.get("gpu") or {}
+                with ui.column().classes("gap-0"):
+                    ui.label(f"CPU: {s['cpu']} ({s['cores']})").classes("spec")
+                    ui.label(f"RAM: {s['ram_gb']:.1f} GB  ·  Disk free: {s['disk_free_gb']:.0f} GB"
+                             ).classes("spec")
+                    if g:
+                        ui.label(f"GPU: {g['name']}, {g['vram_gb']:.1f} GB VRAM, driver {g['driver']}"
+                                 ).classes("spec")
+                    ui.label(s["os"]).classes("spec")
+                metrics = {}
+                with ui.grid(columns=4).classes("w-full gap-2 mt-2"):
+                    for key, label in [("cpu", "CPU"), ("ram", "RAM"), ("gpu", "GPU"),
+                                       ("vram", "VRAM"), ("alfred", "Alfred RAM"),
+                                       ("ollama", "Ollama RAM"), ("temp", "GPU temp"),
+                                       ("battery", "Battery")]:
+                        with ui.column().classes("gap-0"):
+                            ui.label(label).classes("metric-label")
+                            metrics[key] = ui.label("–").classes("metric-value")
+                chart = ui.echart({
+                    "backgroundColor": "transparent",
+                    "grid": {"left": 36, "right": 10, "top": 28, "bottom": 22},
+                    "legend": {"textStyle": {"color": "#8b93a7"}, "top": 0},
+                    "tooltip": {"trigger": "axis"},
+                    "xAxis": {"type": "category", "data": [], "axisLabel": {"color": "#8b93a7"}},
+                    "yAxis": {"type": "value", "min": 0, "max": 100,
+                              "axisLabel": {"color": "#8b93a7", "formatter": "{value}%"},
+                              "splitLine": {"lineStyle": {"color": "#262b36"}}},
+                    "series": [{"name": n, "type": "line", "showSymbol": False, "smooth": True,
+                                "data": []} for n in ("CPU", "RAM", "GPU", "VRAM")],
+                }).classes("w-full h-48")
+
+                async def refresh_sys():
+                    smp = await run.io_bound(state.sysmon.sample)
+                    gpu = smp.gpu or {}
+                    ram_pct = smp.ram_used_gb / smp.ram_total_gb * 100
+                    vram_pct = (gpu["vram_used_gb"] / gpu["vram_total_gb"] * 100) if gpu else 0
+                    metrics["cpu"].set_text(f"{smp.cpu:.0f}%")
+                    metrics["ram"].set_text(f"{smp.ram_used_gb:.1f}/{smp.ram_total_gb:.0f} GB")
+                    metrics["gpu"].set_text(f"{gpu.get('util', 0)}%" if gpu else "n/a")
+                    metrics["vram"].set_text(
+                        f"{gpu['vram_used_gb']:.1f}/{gpu['vram_total_gb']:.0f} GB" if gpu else "n/a")
+                    metrics["alfred"].set_text(f"{smp.alfred_ram_gb:.2f} GB")
+                    metrics["ollama"].set_text(f"{smp.ollama_ram_gb:.2f} GB")
+                    metrics["temp"].set_text(f"{gpu['temp_c']}°C" if gpu.get("temp_c") else "n/a")
+                    metrics["battery"].set_text(
+                        f"{smp.battery:.0f}%{' ⚡' if smp.plugged else ''}"
+                        if smp.battery is not None else "n/a")
+                    h = state.hist
+                    h["t"].append(time.strftime("%H:%M:%S"))
+                    h["cpu"].append(round(smp.cpu, 1))
+                    h["ram"].append(round(ram_pct, 1))
+                    h["gpu"].append(gpu.get("util", 0))
+                    h["vram"].append(round(vram_pct, 1))
+                    chart.options["xAxis"]["data"] = list(h["t"])
+                    for i, k in enumerate(("cpu", "ram", "gpu", "vram")):
+                        chart.options["series"][i]["data"] = list(h[k])
+                    chart.update()
+                ui.timer(1.0, refresh_sys)
+
+            # ---------------------------------------------------- network
+            with ui.card().classes("alfred-card w-full"):
+                ui.label("Network & model latency").classes("text-lg font-medium")
+                net = {}
+                with ui.grid(columns=3).classes("w-full gap-2"):
+                    for key, label in [("Gemini", "Gemini ping"), ("OpenAI", "OpenAI ping"),
+                                       ("Ollama (local)", "Ollama ping"),
+                                       ("voice", "Voice reply time"), ("chat", "Chat reply time"),
+                                       ("speed", "Internet (down / up)")]:
+                        with ui.column().classes("gap-0"):
+                            ui.label(label).classes("metric-label")
+                            net[key] = ui.label("–").classes("metric-value")
+                ui.label("Voice reply time = from when you stop talking to Alfred's first sound."
+                         ).classes("spec")
+
+                async def refresh_ping():
+                    for name, url in ENDPOINTS.items():
+                        ms = await latency(url)
+                        net[name].set_text(f"{ms:.0f} ms" if ms is not None else "offline")
+                ui.timer(15.0, refresh_ping)
+
+                async def do_speed():
+                    speed_btn.disable()
+                    net["speed"].set_text("testing...")
+                    try:
+                        r = await speed_test()
+                        net["speed"].set_text(f"{r['down_mbps']:.0f} / {r['up_mbps']:.0f} Mbps")
+                    except Exception as e:
+                        net["speed"].set_text("failed")
+                        ui.notify(f"Speed test failed: {e}", type="negative")
+                    speed_btn.enable()
+                speed_btn = ui.button("Run speed test (~30 MB)", icon="speed", on_click=do_speed
+                                      ).props("outline")
+
+        # ============================================================ right column
+        with ui.column().classes("flex-1 gap-4"):
+            with ui.card().classes("alfred-card w-full"):
+                with ui.tabs().classes("w-full") as tabs:
+                    t_talk = ui.tab("Talk", icon="forum")
+                    t_models = ui.tab("Models", icon="tune")
+                with ui.tab_panels(tabs, value=t_talk).classes("w-full bg-transparent"):
+                    # ------------------------------------------ talk
+                    with ui.tab_panel(t_talk):
+                        with ui.row().classes("w-full items-center gap-3"):
+                            live_btn = ui.button("Start Live voice", icon="graphic_eq").props(
+                                "color=primary")
+                            mute = ui.switch("Mute mic", value=False)
+                            see = ui.switch("Let Alfred see (camera)", value=True)
+                            status = ui.label("").classes("spec")
+                        ui.label("Live voice uses Gemini: your voice (and camera, if allowed) go to "
+                                 "Google. Use headphones so Alfred doesn't hear itself."
+                                 ).classes("spec")
+                        log_area = ui.scroll_area().classes(
+                            "w-full h-[52vh] rounded-lg bg-[#12151b] p-2")
+                        with log_area:
+                            log_col = ui.column().classes("w-full gap-1")
+
+                        def add_msg(who: str, text: str):
+                            with log_col:
+                                if who == "tool":
+                                    ui.label(f"🔎 searched memory: {text}").classes("spec italic")
+                                else:
+                                    ui.chat_message(text, name="You" if who == "user" else "Alfred",
+                                                    sent=(who == "user"),
+                                                    stamp=time.strftime("%H:%M"))
+                            log_area.scroll_to(percent=1.0)
+
+                        with ui.row().classes("w-full items-center no-wrap"):
+                            box = ui.input(placeholder="Type to Alfred (goes to Live if it's on, "
+                                                       "otherwise to the chat brain)").classes(
+                                "flex-1").props("outlined dense")
+
+                            async def send():
+                                text = (box.value or "").strip()
+                                if not text:
+                                    return
+                                box.value = ""
+                                if state.live and state.live.session:
+                                    add_msg("user", text)
+                                    try:
+                                        await state.live.send_text(text)
+                                    except Exception as e:
+                                        ui.notify(str(e), type="negative")
+                                    return
+                                add_msg("user", text)
+                                t0 = time.perf_counter()
+
+                                def answer():
+                                    turn = state.alfred.respond(text)
+                                    return "".join(turn.reply)
+                                try:
+                                    reply = await run.io_bound(answer)
+                                except BrainError as e:
+                                    reply = f"(brain error: {e})"
+                                state.chat_ms = (time.perf_counter() - t0) * 1000
+                                net["chat"].set_text(f"{state.chat_ms / 1000:.1f} s "
+                                                     f"({state.alfred.brains.active})")
+                                brain_chip.set_text(f"Chat brain: {state.alfred.brains.active}")
+                                add_msg("alfred", reply)
+                            box.on("keydown.enter", send)
+                            ui.button(icon="send", on_click=send).props("flat round")
+
+                        def on_event(kind, data):
+                            if kind in ("user", "alfred", "tool"):
+                                add_msg(kind, data)
+                            elif kind == "latency":
+                                state.latencies.append(data)
+                                avg = sum(state.latencies) / len(state.latencies)
+                                net["voice"].set_text(f"{data:.1f} s (avg {avg:.1f})")
+                            elif kind == "status":
+                                status.set_text(data)
+
+                        async def toggle_live():
+                            if state.live_task and not state.live_task.done():
+                                state.live_task.cancel()
+                                return
+                            from ..live.gemini import GeminiLive
+                            if see.value and not state.camera.running:
+                                state.camera.start()
+                                cam_switch.value = True
+                            try:
+                                state.live = GeminiLive(
+                                    state.alfred, camera=see.value, out=lambda s: None,
+                                    frame_source=lambda: state.camera.jpeg(768, 80),
+                                    on_event=on_event)
+                            except Exception as e:
+                                ui.notify(f"Can't start Live: {e}", type="negative", timeout=8000)
+                                return
+                            state.live.muted = mute.value
+                            live_btn.set_text("Stop Live voice")
+                            live_btn.props("color=negative")
+                            live_chip.set_text(f"Live: {state.live.model}")
+                            live_chip.props("icon=mic color=positive")
+                            status.set_text("connecting...")
+
+                            async def runner():
+                                try:
+                                    await state.live.run()
+                                except asyncio.CancelledError:
+                                    pass
+                                except Exception as e:
+                                    ui.notify(f"Live stopped: {e}", type="negative", timeout=10000)
+                                finally:
+                                    state.live = None
+                                    live_btn.set_text("Start Live voice")
+                                    live_btn.props("color=primary")
+                                    live_chip.set_text("Live: off")
+                                    live_chip.props("icon=mic_off color=grey")
+                                    status.set_text("stopped")
+                            state.live_task = asyncio.create_task(runner())
+                        live_btn.on_click(toggle_live)
+
+                        def on_mute(e):
+                            if state.live:
+                                state.live.muted = e.value
+                        mute.on_value_change(on_mute)
+
+                    # ------------------------------------------ models
+                    with ui.tab_panel(t_models):
+                        build_models_tab(state, brain_chip)
+
+
+def build_models_tab(state: AppState, brain_chip) -> None:
+    cfg = state.cfg
+    ollama = _ollama_models(cfg)
+    fields: dict[str, ui.element] = {}
+
+    def section(title, note=""):
+        ui.label(title).classes("text-base font-medium mt-3")
+        if note:
+            ui.label(note).classes("spec")
+
+    def model_options(brain):
+        opts = BRAIN_MODELS.get(brain) or ollama
+        cur = cfg.get(f"brain.{brain}.model")
+        return sorted(set(opts + ([cur] if cur else [])))
+
+    section("Chat (typed conversation, `alfred chat`)")
+    with ui.row().classes("w-full gap-3"):
+        brains = [b for b in state.alfred.brains.brains if b != "echo"]
+        fields["brain.default"] = ui.select(brains, value=cfg.get("brain.default", "ollama"),
+                                            label="Brain").classes("w-48")
+        chat_model = ui.select(model_options(cfg.get("brain.default", "ollama")),
+                               value=cfg.get(f"brain.{cfg.get('brain.default', 'ollama')}.model"),
+                               label="Model", new_value_mode="add-unique").classes("w-72")
+
+        def brain_changed(e):
+            chat_model.options = model_options(e.value)
+            chat_model.value = cfg.get(f"brain.{e.value}.model")
+            chat_model.update()
+        fields["brain.default"].on_value_change(brain_changed)
+
+    section("Live voice and camera (`alfred live`, the Talk tab)",
+            "Gemini listens, sees one frame a second and talks back in one stream.")
+    with ui.row().classes("w-full gap-3"):
+        fields["live.model"] = ui.select(sorted(set(LIVE_MODELS + [cfg.get("live.model", LIVE_MODELS[0])])),
+                                         value=cfg.get("live.model", LIVE_MODELS[0]),
+                                         label="Live model", new_value_mode="add-unique").classes("w-64")
+        fields["live.voice"] = ui.select(sorted(set(LIVE_VOICES + [cfg.get("live.voice", "Charon")])),
+                                         value=cfg.get("live.voice", "Charon"), label="Voice",
+                                         new_value_mode="add-unique").classes("w-40")
+        fields["live.language_code"] = ui.select(LANGS, value=cfg.get("live.language_code", ""),
+                                                 label="Language").classes("w-72")
+        fields["live.half_duplex"] = ui.switch("Not using headphones",
+                                               value=bool(cfg.get("live.half_duplex", False)))
+
+    section("Local voice (`alfred voice`, runs on this laptop)")
+    with ui.row().classes("w-full gap-3"):
+        fields["voice.stt_model"] = ui.select(["large-v3-turbo", "medium", "small", "base"],
+                                              value=cfg.get("voice.stt_model", "large-v3-turbo"),
+                                              label="Speech to text (English)").classes("w-56")
+        fields["voice.kannada_stt_model"] = ui.select(
+            {"BuzzASR/kannada": "BuzzASR Kannada", "": "Off"},
+            value=cfg.get("voice.kannada_stt_model", "BuzzASR/kannada"),
+            label="Speech to text (Kannada)").classes("w-56")
+        fields["tts.english"] = ui.select({"kokoro": "Kokoro (British male)", "none": "Off"},
+                                          value=cfg.get("tts.english", "kokoro"),
+                                          label="Voice (English)").classes("w-56")
+        fields["tts.kannada"] = ui.select({"indic-parler": "Indic Parler", "none": "Off"},
+                                          value=cfg.get("tts.kannada", "indic-parler"),
+                                          label="Voice (Kannada)").classes("w-48")
+
+    section("Camera memory (`alfred caption`)")
+    vision_opts = sorted(set([m for m in ollama if "vl" in m or "vision" in m or "llava" in m]
+                             + [cfg.get("vision.caption_model", "qwen3-vl:4b-instruct")]))
+    fields["vision.caption_model"] = ui.select(vision_opts,
+                                               value=cfg.get("vision.caption_model"),
+                                               label="Caption model (Ollama)",
+                                               new_value_mode="add-unique").classes("w-72")
+
+    async def save():
+        changes = {k: f.value for k, f in fields.items()}
+        b = changes["brain.default"]
+        if chat_model.value:
+            changes[f"brain.{b}.model"] = chat_model.value
+        new_cfg = await run.io_bound(save_settings, state.cfg.root, changes)
+        state.reload(new_cfg)
+        state.alfred.brains.switch(b)
+        brain_chip.set_text(f"Chat brain: {state.alfred.brains.active}")
+        ui.notify("Saved to config.toml. Live changes apply the next time you start Live; "
+                  "local voice changes the next time you run `alfred voice`.", type="positive")
+    ui.button("Save", icon="save", on_click=save).props("color=primary").classes("mt-4")
+
+
+def main(native: bool = True, port: int = 8765) -> None:
+    state = AppState()
+
+    def root():
+        build(state)
+
+    app.on_shutdown(state.camera.stop)
+    ui.run(root, title="Alfred", native=native, window_size=(1500, 950) if native else None,
+           reload=False, port=port, dark=True, show_welcome_message=False,
+           show=not native, favicon="🎩")

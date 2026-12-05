@@ -76,12 +76,23 @@ class _Player:
 
 
 class GeminiLive:
-    def __init__(self, alfred: Alfred, camera: bool = False, out=print):
+    """`frame_source` (optional) returns the latest webcam JPEG; `on_event(kind, data)` gets
+    "user", "alfred", "tool", "status" and "latency" (seconds) events for a UI."""
+
+    def __init__(self, alfred: Alfred, camera: bool = False, out=print,
+                 frame_source=None, on_event=None):
         from google import genai
         self.alfred = alfred
         self.cfg = alfred.cfg
         self.camera = camera
         self.out = out
+        self.frame_source = frame_source
+        self.on_event = on_event or (lambda kind, data: None)
+        self.muted = False
+        self.session = None
+        self.last_latency: float | None = None
+        self._last_heard = 0.0       # last time a piece of the user's speech was transcribed
+        self._awaiting_audio = False
         live = self.cfg.section("live")
         self.model = live.get("model", "gemini-4-live")
         self.voice = live.get("voice", "Charon")
@@ -137,6 +148,8 @@ class GeminiLive:
         from google.genai import types
         while True:
             pcm = await q.get()
+            if self.muted:
+                continue
             if self.half_duplex and time.time() < self.player.playing_until:
                 continue  # speakers without headphones: don't let Gemini hear itself
             await session.send_realtime_input(
@@ -145,6 +158,13 @@ class GeminiLive:
     async def _send_camera(self, session):
         import cv2
         from google.genai import types
+        if self.frame_source is not None:
+            while True:
+                jpg = await asyncio.to_thread(self.frame_source)
+                if jpg:
+                    await session.send_realtime_input(
+                        video=types.Blob(data=jpg, mime_type="image/jpeg"))
+                await asyncio.sleep(1.0)
         cap = cv2.VideoCapture(int(self.cfg.get("vision.camera_index", 0)), cv2.CAP_MSMF)
         if not cap.isOpened():
             self.out("camera would not open; continuing with voice only")
@@ -206,6 +226,7 @@ class GeminiLive:
                     if fc.name == "memory_search":
                         q = (fc.args or {}).get("query", "")
                         self.out(f"  [memory_search: {q}]")
+                        self.on_event("tool", q)
                         result = await asyncio.to_thread(self._memory_search, q)
                     else:
                         result = f"unknown tool {fc.name}"
@@ -219,11 +240,17 @@ class GeminiLive:
                 if self._user_t0 is None:
                     self._user_t0 = time.time()
                 self._user_text.append(sc.input_transcription.text)
+                self._last_heard = time.time()
+                self._awaiting_audio = True
             if sc.output_transcription and sc.output_transcription.text:
                 self._model_text.append(sc.output_transcription.text)
             if sc.model_turn:
                 for part in sc.model_turn.parts or []:
                     if part.inline_data and part.inline_data.data:
+                        if self._awaiting_audio and self._last_heard:
+                            self.last_latency = time.time() - self._last_heard
+                            self.on_event("latency", self.last_latency)
+                        self._awaiting_audio = False
                         self.player.add(part.inline_data.data)
             if sc.interrupted:
                 self.player.clear()
@@ -232,10 +259,23 @@ class GeminiLive:
                 reply = "".join(self._model_text).strip()
                 if said:
                     self.out(f"you> {said}")
+                    self.on_event("user", said)
                 if reply:
                     self.out(f"alfred> {reply}{' (interrupted)' if sc.interrupted else ''}")
+                    self.on_event("alfred", reply + (" (interrupted)" if sc.interrupted else ""))
                 self._flush_turn()
         return True
+
+    async def send_text(self, text: str) -> None:
+        """Type to Alfred during a live session; it answers out loud."""
+        from google.genai import types
+        if self.session is None:
+            raise RuntimeError("live session is not connected")
+        self._user_text.append(text)
+        self._last_heard = time.time()
+        self._awaiting_audio = True
+        await self.session.send_client_content(
+            turns=types.Content(role="user", parts=[types.Part(text=text)]), turn_complete=True)
 
     # ---- main ---------------------------------------------------------------------
 
@@ -260,6 +300,8 @@ class GeminiLive:
                 try:
                     async with self.client.aio.live.connect(model=self.model,
                                                             config=self._config()) as session:
+                        self.session = session
+                        self.on_event("status", "connected")
                         tasks = [asyncio.create_task(self._send_mic(session, mic_q)),
                                  asyncio.create_task(self._receive(session))]
                         if self.camera:
@@ -279,6 +321,8 @@ class GeminiLive:
                     await asyncio.sleep(1)
                 self._flush_turn()
         finally:
+            self.session = None
+            self.on_event("status", "stopped")
             self._flush_turn()
             mic.stop()
             mic.close()
