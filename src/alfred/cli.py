@@ -1,0 +1,274 @@
+"""Command line entry point: `alfred <command>`."""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+import threading
+import time
+from pathlib import Path
+
+from .config import load_config
+
+
+def _console():
+    try:
+        from rich.console import Console
+        return Console()
+    except ImportError:  # pragma: no cover
+        return None
+
+
+def _out(text: str, style: str | None = None) -> None:
+    c = _console()
+    if c:
+        c.print(text, style=style, highlight=False, markup=False)
+    else:
+        print(text)
+
+
+def _make_alfred(args):
+    from .assistant import Alfred
+    cfg = load_config(args.config)
+    alfred = Alfred(cfg)
+    if getattr(args, "brain", None):
+        ok, msg = alfred.brains.switch(args.brain)
+        _out(msg, None if ok else "red")
+    return cfg, alfred
+
+
+def _print_reply(turn) -> str:
+    sys.stdout.write("alfred> ")
+    parts = []
+    for chunk in turn.reply:
+        parts.append(chunk)
+        sys.stdout.write(chunk)
+        sys.stdout.flush()
+    sys.stdout.write("\n")
+    return "".join(parts)
+
+
+def cmd_chat(args) -> None:
+    from .brain import BrainError
+    cfg, alfred = _make_alfred(args)
+    _out(f"Alfred (text mode). Brain: {alfred.brains.active}. "
+         "Commands: /brain <name>, /brains, /recall <q>, /forget <minutes>, /quit", "dim")
+    while True:
+        try:
+            text = input("you> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            break
+        if not text:
+            continue
+        if text in ("/quit", "/exit"):
+            break
+        if text.startswith("/brain "):
+            _out(alfred.brains.switch(text.split(None, 1)[1].strip())[1])
+            continue
+        if text == "/brains":
+            _show_brains(alfred.brains)
+            continue
+        if text.startswith("/recall "):
+            _show_recall(alfred, text.split(None, 1)[1])
+            continue
+        if m := re.match(r"/forget (\d+)", text):
+            _out(str(alfred.store.forget_since(time.time() - int(m.group(1)) * 60)))
+            continue
+        try:
+            _print_reply(alfred.respond(text))
+        except BrainError as e:
+            _out(f"[brain error] {e}", "red")
+
+
+def cmd_ask(args) -> None:
+    _, alfred = _make_alfred(args)
+    _print_reply(alfred.respond(" ".join(args.question)))
+
+
+def _show_recall(alfred, question: str) -> None:
+    from .memory import plan
+    q = plan(question)
+    span = (f"{time.strftime('%d %b %H:%M', time.localtime(q.t0))} to "
+            f"{time.strftime('%d %b %H:%M', time.localtime(q.t1))}") if q.has_time else "any time"
+    _out(f"plan: time={span} slots={q.slots or '-'} visual={q.visual}", "dim")
+    hits = alfred.retriever.search(question)
+    if not hits:
+        _out("(no memories found)")
+    for e in hits:
+        when = time.strftime("%a %d %b %H:%M", time.localtime(e.ts))
+        _out(f"  {e.score:.3f}  [{when}] {e.kind}: {e.text}" + (f"  <{e.ref}>" if e.ref else ""))
+
+
+def cmd_recall(args) -> None:
+    _, alfred = _make_alfred(args)
+    _show_recall(alfred, " ".join(args.question))
+
+
+def _show_brains(mgr) -> None:
+    for name, ok, why in mgr.status():
+        mark = "*" if name == mgr.active else " "
+        _out(f" {mark} {name:<13} {'ready' if ok else 'unavailable'}  {'' if ok else why}",
+             None if ok else "dim")
+
+
+def cmd_brains(args) -> None:
+    from .brain import BrainManager
+    _show_brains(BrainManager(load_config(args.config)))
+
+
+def cmd_devices(args) -> None:
+    import sounddevice as sd
+    print(sd.query_devices())
+
+
+def cmd_stats(args) -> None:
+    from .memory import MemoryStore
+    cfg = load_config(args.config)
+    for k, v in MemoryStore(cfg.data_dir / "memory.db", cfg.data_dir).stats().items():
+        print(f"{k:<12} {v}")
+
+
+def _start_camera(cfg, store):
+    from .vision.camera import Camera
+    cam = Camera(store, cfg, on_keyframe=lambda fid, p: None)
+    threading.Thread(target=cam.run, daemon=True, name="camera").start()
+    return cam
+
+
+def cmd_capture(args) -> None:
+    from .memory import MemoryStore
+    cfg = load_config(args.config)
+    store = MemoryStore(cfg.data_dir / "memory.db", cfg.data_dir)
+    from .vision.camera import Camera
+    cam = Camera(store, cfg, on_keyframe=lambda fid, p: _out(f"keyframe {fid}: {p.name}", "dim"))
+    _out("Capturing keyframes. Ctrl+C to stop.")
+    try:
+        cam.run()
+    except KeyboardInterrupt:
+        cam.stop()
+
+
+def cmd_caption(args) -> None:
+    from .memory import MemoryStore
+    from .vision.caption import OllamaCaptioner, caption_pending
+    cfg = load_config(args.config)
+    store = MemoryStore(cfg.data_dir / "memory.db", cfg.data_dir)
+    cap = OllamaCaptioner(cfg.get("vision.caption_model", "qwen3-vl:4b-instruct"),
+                          cfg.get("brain.ollama.base_url", "http://localhost:11434"))
+    n = caption_pending(store, cfg.data_dir, cap, limit=args.limit)
+    _out(f"captioned {n} frames")
+
+
+def _has_wake_word(text: str, words: list[str]) -> bool:
+    low = text.lower()
+    return any(w.lower() in low for w in words)
+
+
+def cmd_voice(args) -> None:
+    from .brain import BrainError
+    from .speech.mic import Microphone, save_audio
+    from .speech.stt import WhisperSTT
+    from .speech.tts import build_speaker, sentences
+
+    cfg, alfred = _make_alfred(args)
+    v = cfg.section("voice")
+    _out("Loading speech models (first run downloads them)...", "dim")
+    stt = WhisperSTT(v.get("stt_model", "large-v3-turbo"), v.get("stt_device", "auto"),
+                     v.get("stt_compute_type", "auto"), v.get("languages", ["kn", "en"]))
+    _out(f"STT on {stt.device}.", "dim")
+    speaker = build_speaker(cfg)
+    mic = Microphone(v.get("input_device") or None, v.get("vad_aggressiveness", 2),
+                     v.get("silence_ms", 600))
+    cam = _start_camera(cfg, alfred.store) if args.camera else None
+
+    mode = v.get("mode", "wake")
+    wake_words = v.get("wake_words", ["alfred"])
+    _out(f"Listening. Brain: {alfred.brains.active}. Mode: {mode}"
+         + (" (say 'Alfred ...')" if mode == "wake" else "") + ". Ctrl+C to quit.")
+    mic.start()
+    try:
+        for utt in mic.utterances():
+            t0 = time.time()
+            tr = stt.transcribe(utt.audio)
+            if not tr.text:
+                continue
+            _out(f"you ({tr.lang}, {time.time() - t0:.2f}s)> {tr.text}")
+            audio_ref = None
+            if v.get("save_audio", True) and not alfred.paused:
+                day = time.strftime("%Y-%m-%d", time.localtime(utt.ts_start))
+                rel = f"audio/{day}/{time.strftime('%H%M%S', time.localtime(utt.ts_start))}"
+                saved = Path(save_audio(utt.audio, cfg.data_dir / rel))
+                audio_ref = saved.relative_to(cfg.data_dir).as_posix()
+
+            if mode == "wake" and not _has_wake_word(tr.text, wake_words):
+                alfred.log(tr.text, "me", utt.ts_start, utt.ts_end, tr.lang, audio_ref)
+                continue
+
+            mic.mute()  # half duplex: don't transcribe our own voice
+            try:
+                turn = alfred.respond(tr.text, speaker_ts=utt.ts_start, lang=tr.lang,
+                                      audio_ref=audio_ref)
+                sys.stdout.write("alfred> ")
+                for sentence in sentences(turn.reply):
+                    sys.stdout.write(sentence + " ")
+                    sys.stdout.flush()
+                    speaker.say(sentence)
+                sys.stdout.write("\n")
+                if cam:
+                    cam.paused = alfred.paused
+            except BrainError as e:
+                _out(f"[brain error] {e}", "red")
+            finally:
+                mic.unmute()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        mic.stop()
+        if cam:
+            cam.stop()
+
+
+def main(argv: list[str] | None = None) -> None:
+    p = argparse.ArgumentParser(prog="alfred", description="Alfred, your local butler")
+    p.add_argument("--config", help="path to config.toml (default ./config.toml)")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("chat", help="text conversation (no mic needed)")
+    s.add_argument("--brain")
+    s.set_defaults(fn=cmd_chat)
+
+    s = sub.add_parser("voice", help="voice conversation through mic and speakers")
+    s.add_argument("--brain")
+    s.add_argument("--camera", action="store_true", help="also capture webcam keyframes")
+    s.set_defaults(fn=cmd_voice)
+
+    s = sub.add_parser("ask", help="one question, one answer")
+    s.add_argument("question", nargs="+")
+    s.add_argument("--brain")
+    s.set_defaults(fn=cmd_ask)
+
+    s = sub.add_parser("recall", help="show what memory retrieval finds (no brain call)")
+    s.add_argument("question", nargs="+")
+    s.set_defaults(fn=cmd_recall)
+
+    sub.add_parser("capture", help="webcam keyframe capture only").set_defaults(fn=cmd_capture)
+    s = sub.add_parser("caption", help="caption stored keyframes with the Ollama vision model")
+    s.add_argument("--limit", type=int, default=50)
+    s.set_defaults(fn=cmd_caption)
+    sub.add_parser("brains", help="list brains and whether each is ready").set_defaults(fn=cmd_brains)
+    sub.add_parser("devices", help="list audio devices").set_defaults(fn=cmd_devices)
+    sub.add_parser("stats", help="memory row counts").set_defaults(fn=cmd_stats)
+
+    args = p.parse_args(argv)
+    if sys.platform == "win32":  # Kannada in the Windows console
+        try:
+            sys.stdout.reconfigure(encoding="utf-8")
+        except Exception:
+            pass
+    args.fn(args)
+
+
+if __name__ == "__main__":
+    main()
