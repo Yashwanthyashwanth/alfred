@@ -97,7 +97,7 @@ class GeminiLive:
         self.model = live.get("model", "gemini-4-live")
         self.voice = live.get("voice", "Charon")
         self.language_code = live.get("language_code", "") or None
-        self.half_duplex = bool(live.get("half_duplex", False))
+        self.half_duplex = bool(live.get("half_duplex", True))
         self.mic_device = self.cfg.get("voice.input_device") or None
         self.out_device = self.cfg.get("voice.output_device") or None
         key = os.environ.get(live.get("api_key_env", "GEMINI_API_KEY"))
@@ -150,7 +150,7 @@ class GeminiLive:
             pcm = await q.get()
             if self.muted:
                 continue
-            if self.half_duplex and time.time() < self.player.playing_until:
+            if self.half_duplex and time.time() < self.player.playing_until + 0.4:
                 continue  # speakers without headphones: don't let Gemini hear itself
             await session.send_realtime_input(
                 audio=types.Blob(data=pcm, mime_type=f"audio/pcm;rate={MIC_RATE}"))
@@ -257,9 +257,10 @@ class GeminiLive:
             if sc.turn_complete or sc.interrupted:
                 said = "".join(self._user_text).strip()
                 reply = "".join(self._model_text).strip()
-                if said:
+                if said and said != getattr(self, "_typed", None):
                     self.out(f"you> {said}")
                     self.on_event("user", said)
+                self._typed = None
                 if reply:
                     self.out(f"alfred> {reply}{' (interrupted)' if sc.interrupted else ''}")
                     self.on_event("alfred", reply + (" (interrupted)" if sc.interrupted else ""))
@@ -272,6 +273,7 @@ class GeminiLive:
         if self.session is None:
             raise RuntimeError("live session is not connected")
         self._user_text.append(text)
+        self._typed = text
         self._last_heard = time.time()
         self._awaiting_audio = True
         await self.session.send_client_content(
@@ -295,8 +297,11 @@ class GeminiLive:
         mic.start()
         self.out(f"Live with {self.model} (voice {self.voice}){' + camera' if self.camera else ''}. "
                  "Just talk. Ctrl+C to stop.")
+        failures = 0
         try:
             while True:
+                started = time.time()
+                tasks: list[asyncio.Task] = []
                 try:
                     async with self.client.aio.live.connect(model=self.model,
                                                             config=self._config()) as session:
@@ -306,19 +311,27 @@ class GeminiLive:
                                  asyncio.create_task(self._receive(session))]
                         if self.camera:
                             tasks.append(asyncio.create_task(self._send_camera(session)))
-                        done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-                        for t in pending:
-                            t.cancel()
+                        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                         for t in done:
                             if t.exception():
                                 raise t.exception()
                 except (asyncio.CancelledError, KeyboardInterrupt):
                     raise
                 except Exception as e:
-                    if self.resume_handle is None:
-                        raise
+                    # dropped sockets happen (network blips, server restarts); reconnect, and
+                    # give up only after repeated quick failures
+                    failures = 0 if time.time() - started > 30 else failures + 1
+                    if failures >= 5:
+                        raise RuntimeError(f"Gemini Live keeps disconnecting: {e}") from e
                     self.out(f"(connection dropped: {e}; reconnecting)")
-                    await asyncio.sleep(1)
+                    self.on_event("status", "reconnecting...")
+                    await asyncio.sleep(min(1 + failures, 5))
+                finally:
+                    self.session = None
+                    for t in tasks:
+                        t.cancel()
+                    if tasks:
+                        await asyncio.gather(*tasks, return_exceptions=True)
                 self._flush_turn()
         finally:
             self.session = None

@@ -67,6 +67,17 @@ class AppState:
             self.alfred.brains.switch(cfg.get("brain.default", brain))
 
 
+def _log_error(where: str, e: BaseException) -> None:
+    import traceback
+    try:
+        path = load_config().data_dir / "app.log"
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(f"\n[{time.strftime('%Y-%m-%d %H:%M:%S')}] {where}: {e!r}\n")
+            fh.write("".join(traceback.format_exception(e)))
+    except Exception:
+        pass
+
+
 def _ollama_models(cfg) -> list[str]:
     base = cfg.get("brain.ollama.base_url", "http://localhost:11434/v1").rsplit("/v1", 1)[0]
     try:
@@ -120,14 +131,14 @@ def build(state: AppState) -> None:
                             cam_note.set_text(state.camera.error)
                             cam_switch.value = False
                         return
-                    jpg = state.camera.jpeg(max_side=960, quality=70, mirror=mirror.value)
+                    jpg = state.camera.jpeg(max_side=640, quality=60, mirror=mirror.value)
                     if jpg:
                         cam_img.set_source("data:image/jpeg;base64," + base64.b64encode(jpg).decode())
                         sending = state.live is not None and state.live.camera
                         cam_note.set_text("Alfred can see this (1 frame per second goes to Gemini)."
                                           if sending else "Preview only. Alfred sees it when Live "
                                           "is running with 'Let Alfred see' on.")
-                ui.timer(0.1, refresh_cam)
+                ui.timer(1 / 8, refresh_cam)
 
             # ---------------------------------------------------- laptop
             with ui.card().classes("alfred-card w-full"):
@@ -239,10 +250,13 @@ def build(state: AppState) -> None:
                             live_btn = ui.button("Start Live voice", icon="graphic_eq").props(
                                 "color=primary")
                             mute = ui.switch("Mute mic", value=False)
+                            phones = ui.switch("Headphones on (let me interrupt)",
+                                               value=not bool(state.cfg.get("live.half_duplex", True)))
                             see = ui.switch("Let Alfred see (camera)", value=True)
                             status = ui.label("").classes("spec")
                         ui.label("Live voice uses Gemini: your voice (and camera, if allowed) go to "
-                                 "Google. Use headphones so Alfred doesn't hear itself."
+                                 "Google. On laptop speakers Alfred ignores the mic while it talks; turn on "
+                                 "'Headphones on' to be able to interrupt it."
                                  ).classes("spec")
                         log_area = ui.scroll_area().classes(
                             "w-full h-[52vh] rounded-lg bg-[#12151b] p-2")
@@ -321,6 +335,7 @@ def build(state: AppState) -> None:
                                 ui.notify(f"Can't start Live: {e}", type="negative", timeout=8000)
                                 return
                             state.live.muted = mute.value
+                            state.live.half_duplex = not phones.value
                             live_btn.set_text("Stop Live voice")
                             live_btn.props("color=negative")
                             live_chip.set_text(f"Live: {state.live.model}")
@@ -333,6 +348,7 @@ def build(state: AppState) -> None:
                                 except asyncio.CancelledError:
                                     pass
                                 except Exception as e:
+                                    _log_error("live", e)
                                     ui.notify(f"Live stopped: {e}", type="negative", timeout=10000)
                                 finally:
                                     state.live = None
@@ -343,6 +359,21 @@ def build(state: AppState) -> None:
                                     status.set_text("stopped")
                             state.live_task = asyncio.create_task(runner())
                         live_btn.on_click(toggle_live)
+
+                        def sync_live():
+                            on = state.live_task is not None and not state.live_task.done()
+                            want = "Stop Live voice" if on else "Start Live voice"
+                            if live_btn.text != want:
+                                live_btn.set_text(want)
+                                live_btn.props(f"color={'negative' if on else 'primary'}")
+                                live_chip.set_text(f"Live: {state.live.model}" if on and state.live
+                                                   else "Live: off")
+                        ui.timer(0.5, sync_live)
+
+                        def on_phones(e):
+                            if state.live:
+                                state.live.half_duplex = not e.value
+                        phones.on_value_change(on_phones)
 
                         def on_mute(e):
                             if state.live:
@@ -395,8 +426,8 @@ def build_models_tab(state: AppState, brain_chip) -> None:
                                          new_value_mode="add-unique").classes("w-40")
         fields["live.language_code"] = ui.select(LANGS, value=cfg.get("live.language_code", ""),
                                                  label="Language").classes("w-72")
-        fields["live.half_duplex"] = ui.switch("Not using headphones",
-                                               value=bool(cfg.get("live.half_duplex", False)))
+        fields["live.half_duplex"] = ui.switch("Ignore mic while Alfred talks (laptop speakers)",
+                                               value=bool(cfg.get("live.half_duplex", True)))
 
     section("Local voice (`alfred voice`, runs on this laptop)")
     with ui.row().classes("w-full gap-3"):
