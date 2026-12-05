@@ -130,6 +130,15 @@ def cmd_stats(args) -> None:
         print(f"{k:<12} {v}")
 
 
+def cmd_setup_kannada(args) -> None:
+    from .speech.stt import KANNADA_HF_MODEL, download_kannada_model
+    cfg = load_config(args.config)
+    name = cfg.get("voice.kannada_stt_model", KANNADA_HF_MODEL)
+    _out(f"Downloading {name} (one time, ~3 GB)...", "dim")
+    download_kannada_model(name)
+    _out("Done. `alfred voice` will use it for Kannada.")
+
+
 def _start_camera(cfg, store):
     from .vision.camera import Camera
     cam = Camera(store, cfg, on_keyframe=lambda fid, p: None)
@@ -175,9 +184,19 @@ def cmd_voice(args) -> None:
     cfg, alfred = _make_alfred(args)
     v = cfg.section("voice")
     _out("Loading speech models (first run downloads them)...", "dim")
+    kn_model = v.get("kannada_stt_model", "BuzzASR/kannada") or None
+    try:
+        import transformers  # noqa: F401  (the `kannada` extra)
+    except ImportError:
+        kn_model = None
     stt = WhisperSTT(v.get("stt_model", "large-v3-turbo"), v.get("stt_device", "auto"),
-                     v.get("stt_compute_type", "auto"), v.get("languages", ["kn", "en"]))
-    _out(f"STT on {stt.device}.", "dim")
+                     v.get("stt_compute_type", "auto"), v.get("languages", ["kn", "en"]),
+                     kannada_model=kn_model, english_min_prob=v.get("english_min_prob", 0.6))
+    if stt.kannada is not None:
+        _out(f"STT on {stt.device} (English: Whisper, Kannada: {kn_model}).", "dim")
+    else:
+        _out(f"STT on {stt.device}. Kannada speech model off: install the `kannada` extra "
+             "for much better Kannada recognition.", "dim")
     speaker = build_speaker(cfg)
     mic = Microphone(v.get("input_device") or None, v.get("vad_aggressiveness", 2),
                      v.get("silence_ms", 600))
@@ -260,6 +279,8 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("brains", help="list brains and whether each is ready").set_defaults(fn=cmd_brains)
     sub.add_parser("devices", help="list audio devices").set_defaults(fn=cmd_devices)
     sub.add_parser("stats", help="memory row counts").set_defaults(fn=cmd_stats)
+    sub.add_parser("setup-kannada", help="download and convert the Kannada speech model (~3 GB)"
+                   ).set_defaults(fn=cmd_setup_kannada)
 
     args = p.parse_args(argv)
     if sys.platform == "win32":  # Kannada in the Windows console

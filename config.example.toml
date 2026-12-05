@@ -53,6 +53,8 @@ stt_model = "large-v3-turbo"  # faster-whisper model; "small" is faster on CPU
 stt_device = "auto"           # auto | cuda | cpu
 stt_compute_type = "auto"     # auto picks int8_float16 on GPU, int8 on CPU
 languages = ["kn", "en"]      # STT is restricted to these
+kannada_stt_model = "BuzzASR/kannada"  # Kannada-trained Whisper (needs the kannada extra); "" to turn off
+english_min_prob = 0.6         # below this English confidence, speech goes to the Kannada model
 input_device = ""             # empty = Windows default mic; or a name/index from `alfred devices`
 output_device = ""
 vad_aggressiveness = 2        # 0-3, higher filters more noise
