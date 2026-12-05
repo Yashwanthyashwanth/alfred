@@ -10,6 +10,7 @@ import asyncio
 import base64
 import time
 from collections import deque
+from pathlib import Path
 
 import httpx
 from nicegui import app, run, ui
@@ -68,6 +69,14 @@ class AppState:
                                     heartbeat_s=float(self.cfg.get("history.heartbeat_s", 600)))
         self.media = MediaControl(self.cfg, self.alfred.store, self.camera, self.history,
                                   on_action=lambda text: self.actions.append(text))
+        from ..display.client import DisplayClient
+        from ..vision.media import photos_dir, videos_dir
+        dd = Path(self.cfg.data_dir)
+        self.display = DisplayClient(
+            self.alfred.store, [photos_dir(self.cfg), videos_dir(self.cfg), dd / "history",
+                                dd / "frames", dd / "thumbs", dd / "events"],
+            extra_roots=lambda: list(self.workspace.folders) if self.workspace else [])
+        self.display.on_action = lambda text: self.actions.append(text)
         self.live = None
         self.live_task: asyncio.Task | None = None
         self.hist = {k: deque(maxlen=HISTORY) for k in ("t", "cpu", "ram", "gpu", "vram")}
@@ -595,7 +604,7 @@ def build(state: AppState) -> None:
                                             state.toolchat = ToolChat(
                                                 state.alfred, state.workspace,
                                                 on_tool=lambda s: add_msg("tool", s),
-                                                media=state.media)
+                                                media=state.media, display=state.display)
                                         reply = await state.toolchat.ask(text)
                                     except Exception as e:
                                         reply = f"(error: {e})"
@@ -652,6 +661,7 @@ def build(state: AppState) -> None:
                             state.live.workspace = state.workspace
                             state.live.history = state.history
                             state.live.media = state.media
+                            state.live.display = state.display
 
                             def on_live_event(ev):
                                 state.live_events.appendleft(ev)
@@ -804,6 +814,7 @@ def main(native: bool = True, port: int = 8765, show: bool = True) -> None:
             state.media.stop_recording()   # finish the MP4 properly
         state.history.stop()
         state.camera.stop()
+        state.display.close()
     app.on_shutdown(shutdown)
     ui.run(root, title="Alfred", native=native, window_size=(1500, 950) if native else None,
            reload=False, port=port, dark=True, show_welcome_message=False,

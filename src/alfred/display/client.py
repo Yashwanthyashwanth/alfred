@@ -1,0 +1,280 @@
+"""Drive the presentation window from the app, Live voice and typed chat."""
+
+from __future__ import annotations
+
+import json
+import re
+import secrets
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+from urllib.parse import quote_plus
+
+import httpx
+
+from . import system
+
+DISPLAY_TOOLS = [
+    ("show_photos", "Show photos in Alfred's display window: the latest photos Alfred took, or "
+     "photos/frames from memory matching a description (e.g. 'mom', 'yesterday evening').",
+     {"query": ("STRING", "what to look for; empty = latest photos"),
+      "count": ("INTEGER", "how many, default 12")}, []),
+    ("open_website", "Open a website in the display window.",
+     {"url": ("STRING", "full address, e.g. https://www.bbc.com/news")}, ["url"]),
+    ("web_search", "Search the web and show the results in the display window.",
+     {"query": ("STRING", "what to search for")}, ["query"]),
+    ("show_news", "Show the latest news on a topic (or top stories) in the display window.",
+     {"topic": ("STRING", "topic, place or empty for top stories")}, []),
+    ("play_youtube", "Find and play a YouTube video in the display window.",
+     {"query": ("STRING", "what to play, e.g. 'lofi music' or a video title")}, ["query"]),
+    ("media_control", "Control the video playing in the display window.",
+     {"action": ("STRING", "play, pause, mute, unmute, forward, back, or restart")}, ["action"]),
+    ("display_window", "Control the display window.",
+     {"action": ("STRING", "fullscreen, exit_fullscreen, maximize, minimize, restore, resize, "
+                           "move, on_top, close"),
+      "width": ("INTEGER", "for resize"), "height": ("INTEGER", "for resize"),
+      "x": ("INTEGER", "for move"), "y": ("INTEGER", "for move")}, ["action"]),
+    ("set_volume", "Change the laptop's sound volume.",
+     {"level": ("INTEGER", "0-100, absolute"), "change": ("INTEGER", "relative, e.g. +10 or -20"),
+      "mute": ("BOOLEAN", "true to mute, false to unmute")}, []),
+    ("set_brightness", "Change the laptop screen brightness.",
+     {"level": ("INTEGER", "5-100, absolute"), "change": ("INTEGER", "relative, e.g. +10 or -20")}, []),
+]
+DISPLAY_TOOL_NAMES = {n for n, *_ in DISPLAY_TOOLS}
+DISPLAY_PROMPT = """
+
+PRESENTATION: you have a display window on {user}'s laptop (separate from this app). When {user} \
+asks to see photos, news, a website, search results or a video, use show_photos, show_news, \
+open_website, web_search or play_youtube, then say briefly what you put on screen. Use \
+display_window for full screen, minimise, resize or close, media_control to pause/play, and \
+set_volume / set_brightness for the laptop's volume and screen brightness."""
+
+MEDIA_JS = {
+    "play": "document.querySelector('video')?.play(); 'ok'",
+    "pause": "document.querySelector('video')?.pause(); 'ok'",
+    "mute": "(v=>{if(v)v.muted=true})(document.querySelector('video')); 'ok'",
+    "unmute": "(v=>{if(v)v.muted=false})(document.querySelector('video')); 'ok'",
+    "forward": "(v=>{if(v)v.currentTime+=10})(document.querySelector('video')); 'ok'",
+    "back": "(v=>{if(v)v.currentTime-=10})(document.querySelector('video')); 'ok'",
+    "restart": "(v=>{if(v)v.currentTime=0})(document.querySelector('video')); 'ok'",
+}
+
+
+def _free_port() -> int:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+def youtube_video_id(query: str) -> str | None:
+    """First video id from YouTube's search page (no API key needed)."""
+    r = httpx.get("https://www.youtube.com/results", params={"search_query": query},
+                  headers={"Accept-Language": "en-US,en;q=0.9",
+                           "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+                  timeout=10, follow_redirects=True)
+    m = re.search(r'"videoRenderer":\{"videoId":"([\w-]{11})"', r.text) or re.search(r'"videoId":"([\w-]{11})"', r.text)
+    return m.group(1) if m else None
+
+
+def fetch_news(topic: str = "", n: int = 20) -> list[dict]:
+    import xml.etree.ElementTree as ET
+    from email.utils import parsedate_to_datetime
+    url = (f"https://news.google.com/rss/search?q={quote_plus(topic)}&hl=en-IN&gl=IN&ceid=IN:en"
+           if topic else "https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en")
+    r = httpx.get(url, timeout=10, follow_redirects=True,
+                  headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
+    out = []
+    for it in ET.fromstring(r.content).iter("item"):
+        title = it.findtext("title") or ""
+        src = it.findtext("source") or ""
+        if src and title.endswith(" - " + src):
+            title = title[: -len(src) - 3]
+        try:
+            when = parsedate_to_datetime(it.findtext("pubDate")).astimezone().strftime("%d %b %H:%M")
+        except Exception:
+            when = ""
+        out.append({"title": title, "source": src, "when": when, "link": it.findtext("link") or ""})
+        if len(out) >= n:
+            break
+    return out
+
+
+def news_page(topic: str, items: list[dict]) -> str:
+    import html as h
+    rows = "".join(
+        f'<a class="item" href="{h.escape(i["link"])}"><div class="t">{h.escape(i["title"])}</div>'
+        f'<div class="m">{h.escape(i["source"])} &middot; {h.escape(i["when"])}</div></a>' for i in items)
+    return f"""<!doctype html><html><head><meta charset="utf-8"><title>News</title><style>
+body{{margin:0;background:#0f1115;color:#e8ebf2;font:16px Segoe UI,sans-serif}}
+h1{{font-size:22px;font-weight:600;margin:18px 22px 8px}}
+.list{{padding:0 22px 22px;display:grid;gap:8px}}
+.item{{display:block;background:#171a21;border-radius:12px;padding:12px 14px;color:inherit;text-decoration:none}}
+.item:hover{{background:#1d2130}} .t{{font-size:17px;line-height:1.35}} .m{{color:#8b93a7;font-size:13px;margin-top:4px}}
+</style></head><body><h1>{h.escape('News: ' + topic if topic else 'Top stories')}</h1>
+<div class="list">{rows}</div></body></html>"""
+
+
+class DisplayClient:
+    def __init__(self, store, media_roots: list[Path], extra_roots=lambda: []):
+        self.store = store
+        self.media_roots = media_roots
+        self.extra_roots = extra_roots   # callable -> shared workspace folders
+        self.port = None
+        self.token = None
+        self.proc: subprocess.Popen | None = None
+        self.on_action = lambda text: None
+
+    # ---- process ------------------------------------------------------------------------
+
+    def _alive(self) -> bool:
+        if self.proc is None or self.proc.poll() is not None:
+            return False
+        try:
+            return httpx.get(f"http://127.0.0.1:{self.port}/ping", timeout=1).status_code == 200
+        except httpx.HTTPError:
+            return False
+
+    def ensure(self) -> None:
+        if self._alive():
+            return
+        self.port = _free_port()
+        self.token = secrets.token_urlsafe(24)
+        self.proc = subprocess.Popen([sys.executable, "-m", "alfred.display.window",
+                                      "--port", str(self.port), "--token", self.token],
+                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        for _ in range(100):
+            if self._alive():
+                return
+            time.sleep(0.1)
+        raise RuntimeError("the display window didn't start")
+
+    def cmd(self, action: str, **kw):
+        self.ensure()
+        r = httpx.post(f"http://127.0.0.1:{self.port}/cmd", timeout=20,
+                       content=json.dumps({"token": self.token, "action": action, **kw}))
+        body = r.json()
+        if not body.get("ok"):
+            raise RuntimeError(body.get("error", "display error"))
+        return body.get("result")
+
+    def close(self) -> None:
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+
+    # ---- tools ----------------------------------------------------------------------------
+
+    def _find_photos(self, query: str, count: int) -> list[dict]:
+        items: list[dict] = []
+        if query:
+            words = [w for w in re.findall(r"\w+", query.lower()) if len(w) > 2]
+            if words:
+                cond = " OR ".join(["LOWER(COALESCE(f.caption,'') || ' ' || COALESCE(o.value,'')) LIKE ?"] * len(words))
+                rows = self.store.conn.execute(
+                    "SELECT DISTINCT f.id, f.ts, f.image_ref, f.caption FROM frame f "
+                    f"LEFT JOIN observation o ON o.frame_id = f.id WHERE {cond} "
+                    "ORDER BY f.ts DESC LIMIT ?", [f"%{w}%" for w in words] + [count]).fetchall()
+                for r in rows:
+                    p = Path(self.store.data_dir) / r["image_ref"]
+                    if p.exists():
+                        items.append({"path": str(p), "caption": time.strftime("%d %b %H:%M  ", time.localtime(r["ts"]))
+                                      + (r["caption"] or "").replace("event: ", "")})
+        if not items:
+            for root in self.media_roots:
+                if root.exists() and root.name == "alfred-photos":
+                    for p in sorted(root.glob("*.jpg"), key=lambda p: p.stat().st_mtime, reverse=True)[:count]:
+                        items.append({"path": str(p), "caption": time.strftime("%d %b %H:%M", time.localtime(p.stat().st_mtime))})
+        return items[:count]
+
+    def show_photos(self, query: str = "", count: int = 12) -> str:
+        items = self._find_photos(query, max(1, min(int(count or 12), 60)))
+        if not items:
+            return f"I couldn't find any photos{' of ' + query if query else ''}."
+        roots = [str(r) for r in self.media_roots] + [str(r) for r in self.extra_roots()]
+        self.cmd("allow", roots=roots)
+        title = f"Photos: {query}" if query else "Latest photos"
+        self.cmd("gallery", items=items, title=title)
+        self.on_action(f"showing {len(items)} photos ({query or 'latest'})")
+        return f"Showing {len(items)} photos{' matching ' + repr(query) if query else ''} in the display window."
+
+    def open_website(self, url: str) -> str:
+        if not re.match(r"https?://", url):
+            url = "https://" + url
+        self.cmd("open_url", url=url, title=url)
+        self.on_action(f"opened {url}")
+        return f"Opened {url} in the display window."
+
+    def web_search(self, query: str) -> str:
+        # DuckDuckGo: Google shows a robot check to embedded windows
+        self.cmd("open_url", url=f"https://duckduckgo.com/?q={quote_plus(query)}", title=query)
+        self.on_action(f"searched the web for {query!r}")
+        return f"Showing web results for {query!r}."
+
+    def show_news(self, topic: str = "") -> str:
+        """Headlines from Google News' public RSS feed, laid out as a page Alfred controls."""
+        items = fetch_news(topic)
+        if not items:
+            return f"I couldn't fetch news{' about ' + topic if topic else ''} right now."
+        self.cmd("show_html", html=news_page(topic, items))
+        self.on_action(f"showing news: {topic or 'top stories'}")
+        heads = "; ".join(i["title"] for i in items[:5])
+        return f"Showing {len(items)} headlines{' about ' + topic if topic else ''}. Top ones: {heads}"
+
+    def play_youtube(self, query: str) -> str:
+        vid = youtube_video_id(query)
+        if not vid:
+            self.cmd("open_url", url=f"https://www.youtube.com/results?search_query={quote_plus(query)}")
+            return f"I opened YouTube results for {query!r}; I couldn't pick a video automatically."
+        self.cmd("open_url", url=f"https://www.youtube.com/watch?v={vid}&autoplay=1", title=query)
+        for _ in range(16):   # start playback once the player exists
+            time.sleep(0.5)
+            try:
+                if self.cmd("js", code="(v=>{if(!v)return 'none'; v.play(); return v.paused?'paused':'playing'})"
+                                        "(document.querySelector('video'))") == "playing":
+                    break
+            except Exception:
+                pass
+        self.on_action(f"playing YouTube: {query}")
+        return f"Playing {query!r} from YouTube in the display window."
+
+    def media_control(self, action: str) -> str:
+        js = MEDIA_JS.get(action.lower().strip())
+        if not js:
+            return f"unknown media action {action}"
+        self.cmd("js", code=js)
+        return f"video: {action}"
+
+    def display_window(self, action: str, width: int = 0, height: int = 0, x: int = 0, y: int = 0) -> str:
+        op = {"close": "hide", "exit": "exit_fullscreen", "full_screen": "fullscreen"}.get(action, action)
+        kw = {}
+        if op == "resize":
+            kw = {"width": width or 1100, "height": height or 750}
+        elif op == "move":
+            kw = {"x": x, "y": y}
+        elif op == "on_top":
+            kw = {"value": True}
+        self.cmd("window", op=op, **kw)
+        self.on_action(f"display window: {op}")
+        return f"display window: {op}"
+
+    def set_volume(self, level: int | None = None, change: int | None = None, mute: bool | None = None) -> str:
+        r = system.set_volume(level, change, mute)
+        self.on_action(r)
+        return r
+
+    def set_brightness(self, level: int | None = None, change: int | None = None) -> str:
+        r = system.set_brightness(level, change)
+        self.on_action(r)
+        return r
+
+
+def call_display_tool(client: DisplayClient | None, name: str, args: dict) -> str:
+    if client is None:
+        return "The display window isn't available in this session."
+    try:
+        return str(getattr(client, name)(**args))
+    except Exception as e:
+        return f"{name} failed: {e}"

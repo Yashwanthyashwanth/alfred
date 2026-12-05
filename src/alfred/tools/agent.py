@@ -24,8 +24,9 @@ def _declarations(types):
         parameters=types.Schema(type="OBJECT", properties={
             "query": types.Schema(type="STRING", description="what to look for")},
             required=["query"]))]
+    from ..display.client import DISPLAY_TOOLS
     from ..vision.control import MEDIA_TOOLS
-    for name, desc, props, req in TOOLS + MEDIA_TOOLS:
+    for name, desc, props, req in TOOLS + MEDIA_TOOLS + DISPLAY_TOOLS:
         decls.append(types.FunctionDeclaration(
             name=name, description=desc,
             parameters=types.Schema(type="OBJECT", properties={
@@ -35,12 +36,13 @@ def _declarations(types):
 
 
 class ToolChat:
-    def __init__(self, alfred, workspace, on_tool=lambda text: None, media=None):
+    def __init__(self, alfred, workspace, on_tool=lambda text: None, media=None, display=None):
         from google import genai
         self.alfred = alfred
         self.workspace = workspace
         self.on_tool = on_tool
         self.media = media
+        self.display = display
         cfg = alfred.cfg
         self.model = cfg.get("brain.gemini.model", "gemini-3.5-flash-lite")
         # tried in order when a model is overloaded (503) or rate-limited (429)
@@ -78,7 +80,8 @@ class ToolChat:
         system = (PERSONA.format(user=user, now=time.strftime("%A %d %B %Y, %H:%M"))
                   .replace("Replies are spoken aloud, so keep them short (one to three sentences), "
                            "with no markdown, lists or emoji.", "Replies are shown as text; be concise.")
-                  + TOOL_PROMPT.format(user=user))
+                  + TOOL_PROMPT.format(user=user)
+                  + __import__("alfred.display.client", fromlist=["DISPLAY_PROMPT"]).DISPLAY_PROMPT.format(user=user))
         config = types.GenerateContentConfig(system_instruction=system, tools=_declarations(types),
                                              temperature=0.3)
         self.alfred.log(text, "me")
@@ -104,8 +107,12 @@ class ToolChat:
             for fc in calls:
                 args = dict(fc.args or {})
                 self.on_tool(f"{fc.name} {args.get('path') or args.get('command') or args.get('query') or ''}")
+                from ..display.client import DISPLAY_TOOL_NAMES, call_display_tool
                 from ..vision.control import MEDIA_TOOL_NAMES
-                if fc.name in MEDIA_TOOL_NAMES:
+                if fc.name in DISPLAY_TOOL_NAMES:
+                    import asyncio as _a
+                    result = await _a.to_thread(call_display_tool, self.display, fc.name, args)
+                elif fc.name in MEDIA_TOOL_NAMES:
                     import asyncio as _a
                     result = (await _a.to_thread(getattr(self.media, fc.name), **args)
                               if self.media else "The camera isn't available.")

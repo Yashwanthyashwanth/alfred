@@ -28,6 +28,7 @@ from ..tools.workspace import call_tool
 
 WS_TOOL_NAMES = {name for name, *_ in WS_TOOLS}
 from ..vision.control import MEDIA_PROMPT, MEDIA_TOOL_NAMES, MEDIA_TOOLS  # noqa: E402
+from ..display.client import DISPLAY_PROMPT, DISPLAY_TOOL_NAMES, DISPLAY_TOOLS, call_display_tool  # noqa: E402
 
 MIC_RATE = 16000
 OUT_RATE = 24000
@@ -147,6 +148,7 @@ class GeminiLive:
         self.event_sink = None   # callable(Event) for the UI; events are stored either way
         self.history = None      # vision.history.FrameHistory (full-quality event frames)
         self.media = None        # vision.control.MediaControl (photos, recordings)
+        self.display = None      # display.client.DisplayClient (presentation window)
         self.events: list = []
         self._last_jpeg: bytes | None = None
         self._source = "camera"
@@ -184,7 +186,7 @@ class GeminiLive:
             user=user, camera=CAMERA_NOTE.format(user=user) if self.camera else "") \
             + SCREEN_EXTRA.format(user=user) + WS_PROMPT.format(user=user) \
             + (EVENT_PROMPT.format(user=user) if self.record_events else "") \
-            + MEDIA_PROMPT.format(user=user) \
+            + MEDIA_PROMPT.format(user=user) + DISPLAY_PROMPT.format(user=user) \
             + ("\n\nCURRENT FILE PERMISSIONS: " + (self.workspace.describe() if self.workspace
                else "file and program tools are switched off right now; they may be switched on later."))
         speech = types.SpeechConfig(
@@ -205,7 +207,7 @@ class GeminiLive:
                     k: types.Schema(type=typ, description=d) for k, (typ, d) in props.items()},
                     required=req))
             for name, desc, props, req in CONTROL_TOOLS + WS_TOOLS
-            + ([EVENT_TOOL] if self.record_events else []) + MEDIA_TOOLS])
+            + ([EVENT_TOOL] if self.record_events else []) + MEDIA_TOOLS + DISPLAY_TOOLS])
         return types.LiveConnectConfig(
             response_modalities=["AUDIO"],
             system_instruction=system,
@@ -364,6 +366,9 @@ class GeminiLive:
                         self.out(f"  [memory_search: {q}]")
                         self.on_event("tool", q)
                         result = await asyncio.to_thread(self._memory_search, q)
+                    elif fc.name in DISPLAY_TOOL_NAMES:
+                        result = await asyncio.to_thread(call_display_tool, self.display, fc.name, args)
+                        self.on_event("tool", f"🖥 {result[:120]}")
                     elif fc.name in MEDIA_TOOL_NAMES:
                         if self.media is None:
                             result = "The camera isn't available in this session."
