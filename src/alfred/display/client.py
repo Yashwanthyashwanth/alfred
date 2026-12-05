@@ -191,9 +191,17 @@ class DisplayClient:
             if words:
                 cond = " OR ".join(["LOWER(COALESCE(f.caption,'') || ' ' || COALESCE(o.value,'')) LIKE ?"] * len(words))
                 rows = self.store.conn.execute(
-                    "SELECT DISTINCT f.id, f.ts, f.image_ref, f.caption FROM frame f "
+                    "SELECT f.id, f.ts, f.image_ref, f.caption, "
+                    "group_concat(COALESCE(o.slot,'') || ' ' || COALESCE(o.value,''), ' ') AS obs FROM frame f "
                     f"LEFT JOIN observation o ON o.frame_id = f.id WHERE {cond} "
-                    "ORDER BY f.ts DESC LIMIT ?", [f"%{w}%" for w in words] + [count]).fetchall()
+                    "GROUP BY f.id ORDER BY f.ts DESC LIMIT 400", [f"%{w}%" for w in words]).fetchall()
+
+                def score(r):
+                    text = f"{r['caption'] or ''} {r['obs'] or ''}".lower()
+                    hits = sum(w in text for w in words)
+                    labelled = 2 if "photo_note" in text or "photo:" in text else 0
+                    return (hits + labelled, r["ts"])
+                rows = sorted(rows, key=score, reverse=True)[:count]
                 for r in rows:
                     p = Path(self.store.data_dir) / r["image_ref"]
                     if p.exists():

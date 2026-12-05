@@ -102,6 +102,12 @@ heartbeat_s = 600
 photos_dir = ""
 videos_dir = ""
 
+[wake]
+# Say "Alfred" to start a Live conversation; it goes back to sleep after ~30 s of quiet.
+# Always-on part is a voice detector (~0% CPU); a tiny speech model on the CPU checks short
+# phrases for the name. Nothing leaves the laptop until the name is heard.
+enabled = true
+
 [analysis]
 # Every second while the camera is on: objects, activity and people, on the local GPU.
 # Only appearances/departures are written to memory. Face models go in models\ (see README).

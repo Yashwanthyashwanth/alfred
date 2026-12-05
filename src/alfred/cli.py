@@ -147,7 +147,7 @@ def cmd_usage(args) -> None:
 
 def cmd_app(args) -> None:
     from .app.main import main as app_main
-    app_main(native=not args.browser, port=args.port)
+    app_main(native=not args.browser, port=args.port, minimized=args.minimized)
 
 
 def cmd_live(args) -> None:
@@ -319,6 +319,7 @@ def main(argv: list[str] | None = None) -> None:
     s = sub.add_parser("app", help="open the Alfred desktop app")
     s.add_argument("--browser", action="store_true", help="open in the web browser instead")
     s.add_argument("--port", type=int, default=8765)
+    s.add_argument("--minimized", action="store_true", help="start minimised (used at login)")
     s.set_defaults(fn=cmd_app)
     s = sub.add_parser("live", help="real-time voice (and camera) through Gemini Live; "
                                     "audio/video go to Google")

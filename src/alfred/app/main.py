@@ -77,6 +77,9 @@ class AppState:
                                 dd / "frames", dd / "thumbs", dd / "events"],
             extra_roots=lambda: list(self.workspace.folders) if self.workspace else [])
         self.display.on_action = lambda text: self.actions.append(text)
+        self.wake = None              # live.wake.WakeListener ("Alfred" wake word)
+        self.start_live = None        # coroutine(initial_text, idle_close_s), set by the Talk tab
+        self.loop = None
         self.analyzer = None          # vision.analysis.SceneAnalyzer, created when enabled
         self.scene_changes: list[str] = []
         self.live = None
@@ -550,6 +553,10 @@ def build(state: AppState) -> None:
                             phones = ui.switch("Headphones on (let me interrupt)",
                                                value=not bool(state.cfg.get("live.half_duplex", True)))
                             see = ui.switch("Let Alfred see (camera)", value=True)
+                            wake_sw = ui.switch("Wake word \"Alfred\"",
+                                                value=bool(state.cfg.get("wake.enabled", True)))
+                            login_sw = ui.switch("Start Alfred when I log in",
+                                                 value=__import__("alfred.app.autostart", fromlist=["x"]).is_enabled())
                             status = ui.label("").classes("spec")
                         ui.label("Live voice uses Gemini: your voice (and camera, if allowed) go to "
                                  "Google. On laptop speakers Alfred ignores the mic while it talks; turn on "
@@ -644,10 +651,21 @@ def build(state: AppState) -> None:
                                 net["voice"].set_text(f"{data:.1f} s (avg {avg:.1f})")
                             elif kind == "status":
                                 status.set_text(data)
+                            elif kind == "camera":
+                                see.value = bool(data)
+                                if not data and state.camera.running:
+                                    cam_switch.value = False   # really switch the webcam off
 
                         async def toggle_live():
                             if state.live_task and not state.live_task.done():
                                 state.live_task.cancel()
+                                return
+                            await start_live()
+
+                        async def start_live(initial_text: str | None = None, idle_close_s: float | None = None):
+                            if state.live_task and not state.live_task.done():
+                                if initial_text and state.live and state.live.session:
+                                    await state.live.send_text(initial_text)
                                 return
                             from ..live.gemini import GeminiLive
                             if see.value and not state.camera.running:
@@ -674,6 +692,9 @@ def build(state: AppState) -> None:
                                 state.new_events.append(ev)
                             state.live.event_sink = on_live_event
                             state.live.camera = True  # always stream: camera or shared screen
+                            state.live.idle_close_s = idle_close_s
+                            if state.wake:
+                                state.wake.pause()       # Live has the mic now
                             live_btn.set_text("Stop Live voice")
                             live_btn.props("color=negative")
                             live_chip.set_text(f"Live: {state.live.model}")
@@ -695,11 +716,70 @@ def build(state: AppState) -> None:
                                     live_chip.set_text("Live: off")
                                     live_chip.props("icon=mic_off color=grey")
                                     status.set_text("stopped")
+                                    if state.wake and wake_sw.value:
+                                        state.wake.resume()   # back to listening for "Alfred"
+
+                            async def greet():
+                                # say the request that came with the wake word, or just "yes?"
+                                for _ in range(100):
+                                    if state.live and state.live.session:
+                                        break
+                                    await asyncio.sleep(0.1)
+                                if state.live and state.live.session:
+                                    await state.live.send_text(
+                                        initial_text if initial_text else
+                                        "[system note] Yashwanth just said your name to wake you. Answer "
+                                        "with a very short 'Yes, sir?' style reply.")
                             state.live_task = asyncio.create_task(runner())
+                            if initial_text is not None:
+                                asyncio.create_task(greet())
+                        state.start_live = start_live
+                        state.loop = asyncio.get_running_loop()
                         live_btn.on_click(toggle_live)
+
+                        def on_wake(rest: str):
+                            # called from the wake listener's thread
+                            if state.loop and state.start_live:
+                                state.loop.call_soon_threadsafe(
+                                    lambda: asyncio.ensure_future(state.start_live(rest, 30.0)))
+
+                        def apply_wake(on: bool):
+                            from ..live.wake import WakeListener
+                            if on:
+                                if state.wake is None:
+                                    state.wake = WakeListener(on_wake, device=state.cfg.get("voice.input_device") or None)
+                                if not state.wake.running:
+                                    state.wake.start()
+                                if not state.live:
+                                    state.wake.resume()
+                            elif state.wake:
+                                state.wake.stop()
+                                state.wake = None
+
+                        async def on_wake_sw(e):
+                            await run.io_bound(save_settings, state.cfg.root, {"wake.enabled": bool(e.value)})
+                            apply_wake(bool(e.value))
+                        wake_sw.on_value_change(on_wake_sw)
+                        if wake_sw.value and state.wake is None:
+                            try:
+                                apply_wake(True)
+                            except Exception as e:
+                                ui.notify(f"Wake word unavailable: {e}", type="warning")
+
+                        def on_login_sw(e):
+                            from . import autostart
+                            msg = autostart.enable() if e.value else autostart.disable()
+                            ui.notify(msg, type="positive")
+                        login_sw.on_value_change(on_login_sw)
 
                         def sync_live():
                             on = state.live_task is not None and not state.live_task.done()
+                            if not on:
+                                listening = bool(state.wake and state.wake.running and not state.wake.paused.is_set())
+                                want_chip = "Listening for \"Alfred\"" if listening else "Live: off"
+                                if live_chip.text != want_chip:
+                                    live_chip.set_text(want_chip)
+                                    live_chip.props("icon=hearing color=primary" if listening else "icon=mic_off color=grey")
                             want = "Stop Live voice" if on else "Start Live voice"
                             if live_btn.text != want:
                                 live_btn.set_text(want)
@@ -809,7 +889,7 @@ def build_models_tab(state: AppState, brain_chip) -> None:
     ui.button("Save", icon="save", on_click=save).props("color=primary").classes("mt-4")
 
 
-def main(native: bool = True, port: int = 8765, show: bool = True) -> None:
+def main(native: bool = True, port: int = 8765, show: bool = True, minimized: bool = False) -> None:
     state = AppState()
 
     def root():
@@ -821,9 +901,13 @@ def main(native: bool = True, port: int = 8765, show: bool = True) -> None:
         state.history.stop()
         if state.analyzer:
             state.analyzer.stop()
+        if state.wake:
+            state.wake.stop()
         state.camera.stop()
         state.display.close()
     app.on_shutdown(shutdown)
+    if native and minimized:
+        app.native.window_args["minimized"] = True
     ui.run(root, title="Alfred", native=native, window_size=(1500, 950) if native else None,
            reload=False, port=port, dark=True, show_welcome_message=False,
            show=show and not native, favicon="🎩")

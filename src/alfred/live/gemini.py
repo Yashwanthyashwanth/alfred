@@ -13,6 +13,7 @@ Audio and camera frames leave the laptop (to Google). Needs GEMINI_API_KEY in .e
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 import os
 import threading
 import time
@@ -62,6 +63,18 @@ important shown on screen (a decision, a booking, a message, a document), or any
 says to remember. Do not record small movements or the same thing twice. Messages starting with \
 [visual check] come from the camera system, not from {user}: never speak in reply to them; \
 either call record_event or do nothing."""
+
+SESSION_TOOLS = [
+    ("end_conversation", "End this live conversation (go quiet / go to sleep). Use when Yashwanth says "
+     "stop, that's all, go to sleep, bye, or 'stop yourself'.", {}, []),
+    ("camera_control", "Turn the webcam off (voice only) or back on.",
+     {"on": ("BOOLEAN", "true = camera on, false = camera off")}, ["on"]),
+    ("label_photo", "Remember who or what is in a specific photo or diary picture, so it can be "
+     "found later (e.g. name='204554.jpg', note='my father and me holding hands').",
+     {"name": ("STRING", "file name or path of the picture"),
+      "note": ("STRING", "who/what is in it")}, ["name", "note"]),
+]
+SESSION_TOOL_NAMES = {n for n, *_ in SESSION_TOOLS}
 
 EVENT_TOOL = ("record_event", "Save a moment to the visual diary with a photo of what you see now.", {
     "title": ("STRING", "short title, e.g. 'WhatsApp video call with a friend started'"),
@@ -149,6 +162,10 @@ class GeminiLive:
         self.history = None      # vision.history.FrameHistory (full-quality event frames)
         self.media = None        # vision.control.MediaControl (photos, recordings)
         self.display = None      # display.client.DisplayClient (presentation window)
+        self.idle_close_s: float | None = None   # end the session after this much quiet (wake word)
+        self.video_on = True
+        self._closing = False
+        self._last_activity = time.time()
         self.events: list = []
         self._last_jpeg: bytes | None = None
         self._source = "camera"
@@ -207,7 +224,8 @@ class GeminiLive:
                     k: types.Schema(type=typ, description=d) for k, (typ, d) in props.items()},
                     required=req))
             for name, desc, props, req in CONTROL_TOOLS + WS_TOOLS
-            + ([EVENT_TOOL] if self.record_events else []) + MEDIA_TOOLS + DISPLAY_TOOLS])
+            + ([EVENT_TOOL] if self.record_events else []) + MEDIA_TOOLS + DISPLAY_TOOLS
+            + SESSION_TOOLS])
         return types.LiveConnectConfig(
             response_modalities=["AUDIO"],
             system_instruction=system,
@@ -239,7 +257,7 @@ class GeminiLive:
         from google.genai import types
         if self.frame_source is not None:
             while True:
-                jpg = await asyncio.to_thread(self.frame_source)
+                jpg = await asyncio.to_thread(self.frame_source) if self.video_on or self.controller else None
                 if jpg:
                     self._last_jpeg = jpg
                     self._source = "screen" if self.controller is not None else "camera"
@@ -375,6 +393,9 @@ class GeminiLive:
                         else:
                             result = await asyncio.to_thread(getattr(self.media, fc.name), **args)
                         self.on_event("tool", f"📷 {result}")
+                    elif fc.name in SESSION_TOOL_NAMES:
+                        result = await asyncio.to_thread(self._session_tool, fc.name, args)
+                        self.on_event("tool", f"⚙ {result}")
                     elif fc.name == "record_event":
                         result = await asyncio.to_thread(self._record_event, args)
                         self.on_event("tool", f"📸 diary: {args.get('title', '')}")
@@ -404,6 +425,7 @@ class GeminiLive:
                     self._user_t0 = time.time()
                 self._user_text.append(sc.input_transcription.text)
                 self._last_heard = time.time()
+                self._last_activity = time.time()
                 self._awaiting_audio = True
             if sc.output_transcription and sc.output_transcription.text and not self._silent_turn:
                 self._model_text.append(sc.output_transcription.text)
@@ -417,6 +439,7 @@ class GeminiLive:
                             self.on_event("latency", self.last_latency)
                         self._awaiting_audio = False
                         self.player.add(part.inline_data.data)
+                        self._last_activity = self.player.playing_until
             if sc.interrupted:
                 self.player.clear()
             if (sc.turn_complete or sc.interrupted) and self._silent_turn:
@@ -445,9 +468,57 @@ class GeminiLive:
                 turns=types.Content(role="user", parts=[types.Part(text=f"[system note] {text}")]),
                 turn_complete=False)
 
+    def _session_tool(self, name: str, args: dict) -> str:
+        if name == "end_conversation":
+            self._closing = True
+            return "Ending the conversation after this reply."
+        if name == "camera_control":
+            self.video_on = bool(args.get("on", True))
+            self.on_event("camera", self.video_on)
+            return "Camera on." if self.video_on else "Camera off; voice only now."
+        if name == "label_photo":
+            return self._label_photo(str(args.get("name", "")), str(args.get("note", "")))
+        return f"unknown tool {name}"
+
+    def _label_photo(self, name: str, note: str) -> str:
+        if not note:
+            return "What should I note about it?"
+        f = self.display.find_file(name) if self.display else None
+        if f is None:
+            return f"I couldn't find a picture matching {name!r}."
+        store = self.alfred.store
+        rel = None
+        try:
+            rel = f.resolve().relative_to(Path(self.cfg.data_dir).resolve()).as_posix()
+        except ValueError:
+            pass
+        fid = None
+        if rel:
+            row = store.conn.execute("SELECT id FROM frame WHERE image_ref = ?", (rel,)).fetchone()
+            fid = row[0] if row else store.add_frame(rel, ts=f.stat().st_mtime, caption=f"photo: {note}")
+            if row:
+                with store._lock, store.conn:
+                    store.conn.execute("UPDATE frame SET caption = COALESCE(caption, '') || ' | ' || ? WHERE id = ?",
+                                       (note, fid))
+        store.add_observation("photo_note", f"{note} (file: {f})", ts=f.stat().st_mtime, frame_id=fid)
+        return f"Noted: {f.name} shows {note}."
+
+    async def _idle_watch(self) -> None:
+        """End the session after `idle_close_s` of quiet (no speech either way), or on request."""
+        while True:
+            await asyncio.sleep(1.0)
+            now = time.time()
+            if self._closing and now > self.player.playing_until + 0.5:
+                return
+            if (self.idle_close_s and now - max(self._last_activity, self.player.playing_until)
+                    > self.idle_close_s and not self._user_text):
+                self._closing = True
+                return
+
     async def send_text(self, text: str) -> None:
         """Type to Alfred during a live session; it answers out loud."""
         from google.genai import types
+        self._last_activity = time.time()
         if self.session is None:
             raise RuntimeError("live session is not connected")
         self._user_text.append(text)
@@ -486,7 +557,8 @@ class GeminiLive:
                         self.session = session
                         self.on_event("status", "connected")
                         tasks = [asyncio.create_task(self._send_mic(session, mic_q)),
-                                 asyncio.create_task(self._receive(session))]
+                                 asyncio.create_task(self._receive(session)),
+                                 asyncio.create_task(self._idle_watch())]
                         if self.camera:
                             tasks.append(asyncio.create_task(self._send_camera(session)))
                         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -511,6 +583,9 @@ class GeminiLive:
                     if tasks:
                         await asyncio.gather(*tasks, return_exceptions=True)
                 self._flush_turn()
+                if self._closing:
+                    self.on_event("status", "went to sleep")
+                    break
         finally:
             self.session = None
             self.on_event("status", "stopped")
