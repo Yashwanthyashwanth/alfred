@@ -7,6 +7,7 @@ Newest first. Every user-visible change gets a line here in the same commit.
 | Change | Area |
 | --- | --- |
 | "Open interface": the hand-tracked 3D board (barehands) opens full screen, Alfred minimises, sees it and puts props and cards on it by voice; ring shows Alfred's state | Interface |
+| The board shows "Alfred" instead of "barehands by jaredrhod" on its loading screen and window title (licence notices stay in the source) | Interface |
 | Screen recording by voice: "record the screen" / "stop the recording" saves an MP4 in the videos folder and says where; it records your mic and the laptop's own sound (Alfred's voice, YouTube) unless you say "without sound" | Camera, media |
 | Sample props for the board (engine, rocket, hologram tower), generated into an empty props folder | Interface |
 | One camera switch: the Camera card's On switch is the only control (the separate "Let Alfred see" toggle is gone); "turn the camera on" by voice now really starts the webcam | App, Live |

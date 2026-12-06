@@ -22,7 +22,8 @@ board's own **Getting Started → The Gestures** note teaches the rest.
 
 How it works: `interface/board.py` downloads barehands into `interface\` on first use (about 2 s,
 git-ignored, pinned to `interface.ref`), writes its config (name Alfred, port, your props folder),
-starts its small local server and opens `stage.html` in its own Chrome window (a separate profile, full
+starts its small local server and opens a copy of `stage.html` with Alfred's name instead of barehands' on the loading
+screen (the original and its licence stay untouched), in its own Chrome window (a separate profile, full
 screen, camera allowed automatically because it is our own page). Alfred's webcam capture is stopped
 first, since Chrome needs the camera for hand tracking; it comes back when you close the board. The
 board window is shared with Live automatically (the Screen handover card shows **sharing: board**), so

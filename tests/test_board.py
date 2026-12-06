@@ -190,3 +190,41 @@ def test_opening_creates_sample_props_in_an_empty_props_folder(tmp_path):
     b = _board(tmp_path)
     b.write_config()
     assert (tmp_path / "props" / "models" / "sample_engine.glb").is_file()
+
+
+SAMPLE_PAGE = """<!DOCTYPE html>
+<!--
+barehands: move things on your screen with your bare hands.
+Copyright (C) 2026 Jared Rhodenizer
+SPDX-License-Identifier: AGPL-3.0-or-later
+-->
+<html><head><title>barehands</title></head><body>
+<div id="boot">BAREHANDS<br><span style="color:#a8d8cf;font-size:12px;letter-spacing:0.22em">by jaredrhod</span><br><span>loading</span></div>
+<script>toast("barehands v1.0", 2000); const e = "BAREHANDS NEEDS ITS SERVER";</script></body></html>"""
+
+
+def test_board_page_is_branded_but_keeps_the_licence_and_credit_in_the_source():
+    from alfred.interface.board import brand_page
+    page = brand_page(SAMPLE_PAGE)
+    assert "<title>Alfred board</title>" in page and '<div id="boot">ALFRED<br>' in page
+    assert 'toast("Alfred board"' in page and "THE BOARD NEEDS ITS SERVER" in page
+    assert "by jaredrhod" not in page and "BAREHANDS<br>" not in page
+    assert "Copyright (C) 2026 Jared Rhodenizer" in page and "AGPL-3.0-or-later" in page      # header kept
+    assert page.index("<!DOCTYPE html>") < page.index("Modified by Alfred") < page.index("<html>")
+    assert REPO_URL in page                                                                    # notice names the source
+    assert brand_page("<html>no known strings</html>").endswith("<html>no known strings</html>")  # upstream changes are fine
+
+
+def test_write_page_leaves_the_original_untouched(tmp_path):
+    b = _board(tmp_path)
+    (tmp_path / "barehands" / "stage.html").write_text(SAMPLE_PAGE, encoding="utf-8")
+    (tmp_path / "barehands" / ".git" / "info").mkdir(parents=True)
+    (tmp_path / "barehands" / ".git" / "info" / "exclude").write_text("# x\n", encoding="utf-8")
+    assert b.write_page() == "alfred-stage.html" and b.write_page() == "alfred-stage.html"
+    assert (tmp_path / "barehands" / "stage.html").read_text(encoding="utf-8") == SAMPLE_PAGE
+    assert "by jaredrhod" not in (tmp_path / "barehands" / "alfred-stage.html").read_text(encoding="utf-8")
+    assert (tmp_path / "barehands" / ".git" / "info" / "exclude").read_text(encoding="utf-8").count("alfred-stage.html") == 1
+
+
+def test_missing_page_falls_back_to_the_original(tmp_path):
+    assert _board(tmp_path).write_page() == "stage.html"      # no stage.html in the fake install

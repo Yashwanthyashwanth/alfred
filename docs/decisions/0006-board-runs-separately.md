@@ -16,5 +16,13 @@ fork (same licence problem plus maintenance); a native rewrite (days of work for
 already works). Hand tracking stays in Chrome (MediaPipe, ~30 fps, no cloud quota); Gemini Live
 only decides what to show and sees the board through the shared window.
 
+Branding: the board's loading screen, window title and toast said "barehands / by jaredrhod". Alfred now
+writes a copy of the page (`alfred-stage.html`, four edited lines plus a "modified by Alfred" comment) and opens that;
+the original `stage.html`, its copyright and licence header and `LICENSE` stay untouched in the downloaded folder, and
+the copy keeps the header too. Legally (not legal advice): for a copy used only on this laptop the AGPL asks for nothing
+to be shown on screen; the copyright notice and licence must stay in the source, the credit stays in these docs, and if
+the modified board were ever shared with others or run as a service for them, its source and notices must go with it.
+The sample notes inside the board still say "barehands".
+
 Consequences: first run needs git, Chrome and internet; upgrades are a change of `interface.ref`;
 barehands' own gesture tuning lives in its repo.
