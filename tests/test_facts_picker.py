@@ -19,7 +19,7 @@ def test_facts_add_dedupe_forget_and_prompt(tmp_path):
     assert len(f.all()) == 2
     assert f.matching("show my father")[0]["text"].startswith(("204554", "My father"))
     block = f.prompt_block()
-    assert "FACTS" in block and "Ramesh" in block and len(block) < 300
+    assert block == ""                                     # facts are retrieved per turn, not listed
     assert f.forget("ramesh") == 1 and len(f.all()) == 1
 
 

@@ -1,13 +1,18 @@
 """Facts and corrections Yashwanth gives Alfred. They outrank everything else.
 
 "No, that's my photo, not my father's", "204554.jpg is me and my father", "my mom's name is
-Lakshmi": saved the moment they're said, shown to the model at the start of every session and
-after every change, and returned first by memory search, so a mistake isn't repeated.
+Lakshmi": saved the moment they're said; the ones relevant to what is being said are given to the
+model each turn, and memory search returns them first, so a mistake isn't repeated. Standing
+instructions (kind "instruction") are always in the prompt, within a token budget.
 """
 
 from __future__ import annotations
 
+import re
 import time
+
+STOP = {"the", "and", "you", "your", "are", "was", "what", "this", "that", "with", "have", "for",
+        "can", "did", "does", "not", "but", "okay", "yeah", "like", "know", "just", "right", "sir"}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS fact (
@@ -60,9 +65,9 @@ class Facts:
                     return hits
             except Exception:
                 pass
-        words = [w for w in query.lower().split() if len(w) > 2]
+        words = [w for w in re.findall(r"\w+", query.lower()) if len(w) > 2 and w not in STOP]
         facts = self.all()
-        scored = [(sum(w in f["text"].lower() for w in words), f) for f in facts]
+        scored = [(sum(re.search(rf"\b{re.escape(w)}", f["text"].lower()) is not None for w in words), f) for f in facts]
         return [f for s, f in sorted(scored, key=lambda x: -x[0]) if s > 0][:limit]
 
     budget_tokens = 1500   # standing instructions always ride in the prompt; past this they crowd it
@@ -92,10 +97,9 @@ class Facts:
             out += f" Tell {user} the instruction list is {100 * used // budget}% full and should be reviewed soon."
         return out
 
-    def prompt_block(self, user: str = "Yashwanth", limit: int = 20) -> str:
-        """All standing instructions, plus the most recent facts (older ones via memory_search)."""
+    def prompt_block(self, user: str = "Yashwanth") -> str:
+        """All standing instructions. Facts aren't listed: the relevant ones are retrieved each turn."""
         rules = self.instructions()
-        facts = [f for f in self.all() if f["kind"] != "instruction"][-limit:]
         out = ""
         if rules:
             out += f"\n\nSTANDING INSTRUCTIONS from {user} (always follow):\n" + "\n".join(f"- {f['text']}" for f in rules)
@@ -103,8 +107,6 @@ class Facts:
             if used >= 0.75 * budget:
                 out += (f"\n(These are {100 * used // budget}% of their budget: early in the conversation, tell {user} "
                         "they should be reviewed, and ask about any that conflict.)")
-        if facts:
-            out += "\n\nFACTS (true; override anything else):\n" + "\n".join(f"- {f['text']}" for f in facts)
         return out
 
 
@@ -116,8 +118,8 @@ FACT_TOOLS = [
 FACT_TOOL_NAMES = {n for n, *_ in FACT_TOOLS}
 FACT_PROMPT = """
 
-CORRECTIONS: when {user} corrects you ("no, that's wrong", "that's not my father"), first call \
-remember_fact with the corrected fact, then act on it straight away and don't repeat the mistake. \
-When {user} tells you how to behave from now on, save it with kind instruction. Never claim \
+MEMORY: whenever {user} tells you something worth keeping (a fact, a correction, or how you should \
+behave from now on), call remember_fact straight away (kind instruction for how to behave), then act \
+on it. Saved facts relevant to the conversation arrive as notes; memory_search finds the rest. Never claim \
 you've noted or saved something unless you called remember_fact this turn. If you are unsure which file \
 or photo {user} means, show the closest few candidates and ask, rather than asserting."""

@@ -26,11 +26,14 @@ Search (`memory_search` tool → `Retriever.search`):
 5. Reciprocal-rank fusion (k = 20), ±2 minute temporal join, facts ×1.5, actions ×1.2, a mild recency
    preference except for reminiscing questions, duplicates collapsed, top 8.
 
-Facts: the 20 newest go into each Live session; the rest are found by meaning. Standing instructions
-(fact kind `instruction`) all go into every session, within `memory.instruction_budget_tokens`
+Facts: no fixed list in the prompt. After each thing you say, the (up to 3) saved facts closest to it
+by meaning are handed to Alfred once per session, and typed chat gets them with each message; the rest
+are found with memory_search. Standing instructions (fact kind `instruction`) all go into every session, within `memory.instruction_budget_tokens`
 (1500, about 4 characters a token): at 75% Alfred tells you to review them and the Facts card shows
 the meter; past 100% new ones are refused until you remove or merge some. Saving one returns related
-instructions so Alfred asks you which to keep when they conflict. If you give an instruction or Alfred
-claims it saved something without calling `remember_fact`, a silent turn makes it save (or skip). Vectors are tagged by
+instructions so Alfred asks you which to keep when they conflict. Alfred itself decides when something
+is worth saving (a fact, a correction or an instruction) and calls `remember_fact`; there is no trigger phrase.
+The only automatic check: if it claims it saved or will remember something and no `remember_fact` ran, a
+silent turn makes it save. Vectors are tagged by
 model and rebuilt from the text at any time; offline, the local model indexes immediately and Gemini
 catches up when reachable. See [data](../data.md) and [decision 0004](../decisions/0004-model-tagged-vectors.md).

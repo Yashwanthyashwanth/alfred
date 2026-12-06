@@ -32,10 +32,7 @@ WS_TOOL_NAMES = {name for name, *_ in WS_TOOLS}
 NOTED_RE = re.compile(r"\b(noted|i(?:'ll| will| shall) (?:always )?remember|made a note|i shall note|duly noted|"
                       r"i(?:'ve| have)? (?:successfully )?saved|i(?:'ll| will| shall) (?:not|never) forget|"
                       r"i(?:'ll| will| shall) keep\b.{0,40}\bin mind)", re.IGNORECASE)
-# Yashwanth telling Alfred how to behave from now on (a standing instruction to save)
-INSTRUCTION_RE = re.compile(r"\b(from now on|you should(?:n't| not)?|don't ever|never (?:answer|reply|say|do|show|open)|"
-                            r"always (?:answer|reply|say|do|show|ask|call)|make sure you|remember (?:this|that|me))\b",
-                            re.IGNORECASE)
+
 from ..display.client import DISPLAY_PROMPT, DISPLAY_TOOL_NAMES, DISPLAY_TOOLS, call_display_tool  # noqa: E402
 from ..memory.facts import FACT_TOOL_NAMES, FACT_TOOLS  # noqa: E402
 from ..vision.control import MEDIA_PROMPT, MEDIA_TOOL_NAMES, MEDIA_TOOLS  # noqa: E402
@@ -170,6 +167,7 @@ class GeminiLive:
         self._unprompted = False
         self._tool_turn = False
         self._fact_saved = False
+        self._facts_shared: set[int] = set()   # facts already given to the model this session
         self.session_lines: list[str] = []
         self.session_actions: list[str] = []
         self._session_start = time.time()
@@ -524,9 +522,10 @@ class GeminiLive:
                 if reply:
                     self.out(f"alfred> {reply}{' (interrupted)' if sc.interrupted else ''}")
                     self.on_event("alfred", reply + (" (interrupted)" if sc.interrupted else ""))
-                if self.facts is not None and not self._fact_saved and (
-                        (reply and NOTED_RE.search(reply)) or (said and INSTRUCTION_RE.search(said))):
-                    asyncio.ensure_future(self._make_it_stick(said, reply))
+                if reply and NOTED_RE.search(reply) and not self._fact_saved and self.facts is not None:
+                    asyncio.ensure_future(self._make_it_stick(said, reply))   # it claimed a save it didn't do
+                if said and self.facts is not None:
+                    asyncio.ensure_future(self._share_facts(said))
                 self._fact_saved = False
                 if reply:   # a turn that only ran a tool: its answer comes in the next turn
                     self._tool_turn = False
@@ -545,11 +544,21 @@ class GeminiLive:
             return
         self._silent_turn = True
         await self.session.send_client_content(turns=types.Content(role="user", parts=[types.Part(
-            text=f"[system note] Nothing was saved from: \"{said[-300:]}\". If it is a fact or a standing "
-                 "instruction (how you should behave), call remember_fact now (kind instruction for the latter). "
-                 "If not, do nothing. Do not speak.")]),
+            text=f"[system note] You said you saved or would remember something, but remember_fact wasn't called. "
+                 f"Call it now for what {self.cfg.get('general.user_name', 'sir')} said: \"{said[-300:]}\" "
+                 "(kind instruction if it's about how you should behave). Do not speak.")]),
             turn_complete=True)
 
+    async def _share_facts(self, said: str) -> None:
+        """Quietly give the model the saved facts relevant to what was just said (not the newest N)."""
+        try:
+            hits = await asyncio.to_thread(self.facts.matching, said, 3)
+        except Exception:
+            return
+        new = [f for f in hits if f["kind"] != "instruction" and f["id"] not in self._facts_shared]
+        if new:
+            self._facts_shared.update(f["id"] for f in new)
+            await self.note("Saved facts that may be relevant: " + " ".join(f["text"] for f in new))
     def _log_tool(self, name: str, args, result) -> None:
         try:
             self.alfred.store.log_tool(name, str(args), str(result))

@@ -77,6 +77,16 @@ class ToolChat:
                                          request="(overloaded, trying next model)")
         raise RuntimeError(f"all Gemini models are busy right now: {last}")
 
+    def _relevant_facts(self, text: str) -> str:
+        """Saved facts related to this message (by meaning), instead of a fixed list of recent ones."""
+        if not self.facts:
+            return ""
+        try:
+            hits = [f for f in self.facts.matching(text, 3) if f["kind"] != "instruction"]
+        except Exception:
+            return ""
+        return ("\n\nRELEVANT SAVED FACTS (true; override anything else):\n" + "\n".join(f"- {f['text']}" for f in hits)) if hits else ""
+
     async def ask(self, text: str) -> str:
         from google.genai import types
         user = self.alfred.cfg.get("general.user_name", "sir")
@@ -85,6 +95,7 @@ class ToolChat:
                            "with no markdown, lists or emoji.", "Replies are shown as text; be concise.")
                   + TOOL_PROMPT.format(user=user)
                   + (self.facts.prompt_block(user) if self.facts else "")
+                  + self._relevant_facts(text)
                   + __import__("alfred.display.client", fromlist=["DISPLAY_PROMPT"]).DISPLAY_PROMPT.format(user=user))
         config = types.GenerateContentConfig(system_instruction=system, tools=_declarations(types),
                                              temperature=0.3)

@@ -6,7 +6,7 @@ Newest first. Every user-visible change gets a line here in the same commit.
 
 | Change | Area |
 | --- | --- |
-| Standing instructions: always followed, conflicts asked about, budget meter with a warning at 75%; false "I saved it" claims caught; "this is me" names your face | Memory, Live |
+| Standing instructions: always followed, conflicts asked about, budget meter with a warning at 75%; Alfred decides itself what to save (no trigger phrases); relevant facts are sent per turn instead of the newest 20; false "I saved it" claims caught | Memory, Live |
 | People recognition: confident only when a face clearly matches someone known, otherwise "I don't recognise them"; famous people named only when Gemini is sure; no junk "unknown person" entries; picture search won't guess a friend by looks; answers after a slow memory search no longer muted | Vision, Live |
 | Fixes from the 1:03 session: different picture on "show the other one", file numbers open the file, no replies to music/noise, "noted" claims actually saved, display window closable without screen sharing, every tool call logged (`tool_log`) | Live, display |
 | Dev process: `CLAUDE.md`, full docs set, CI (tests, lint, docs and config checks, secret scan), pre-commit, PR template, LF line endings | Process |
