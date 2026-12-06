@@ -116,6 +116,10 @@ heartbeat_s = 600
 # Leave empty for Pictures\alfred-photos and Videos\alfred-video-recording.
 photos_dir = ""
 videos_dir = ""
+# Screen recording by voice (saved in the videos folder as alfred-screen_*.mp4).
+screen_fps = 15
+screen_audio = false          # true = also record your mic (Alfred's own voice would be on it too on speakers)
+screen_max_minutes = 60       # stops by itself after this long
 
 [wake]
 # Say "Alfred" to start a Live conversation; it goes back to sleep after ~30 s of quiet.

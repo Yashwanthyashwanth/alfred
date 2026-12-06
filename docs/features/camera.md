@@ -8,6 +8,7 @@ photos and videos when asked.
 | Camera on/off | "Turn off the camera" | Camera card → **On** |
 | Take a photo | "Alfred, take a photo" | **Take photo** |
 | Record video | "Start recording" / "stop recording" | **Record video** |
+| Record the screen | "Record the screen" / "stop the recording" | - (voice only) |
 | Show photos | "Show me my father's photo" | — (see [display window](display-window.md)) |
 
 **Camera history** (`vision/history.py`): one frame a second is compared on a 64×36 copy with the last
@@ -23,5 +24,13 @@ plus a 320 px preview in `data\thumbs\`.
 **Photos**: full-resolution JPEG q95 in `Pictures\alfred-photos` (OneDrive-synced on this laptop) plus
 an AVIF copy and a note in memory. **Videos**: H.264 MP4 with mic audio (bundled ffmpeg) in
 `Videos\alfred-video-recording`; only a one-line note goes to memory.
+
+**Screen recording**: "record the screen" records the whole main screen (not the webcam, so it works while the
+interface board is open) at 15 frames a second as H.264 MP4 in the same videos folder, named
+`alfred-screen_<date>_<time>.mp4`. "Stop the recording" finishes and saves it, and Alfred says where the file is
+(it stops whatever is recording, camera or screen, or both). It has no sound unless `media.screen_audio = true`,
+stops by itself after `media.screen_max_minutes` (60), and is finished properly if Alfred is closed. A window
+showing a .env file or one of your blocked titles is blacked out in the recording, the same rule as screen
+sharing. Roughly 1-5 Mbit/s (about 0.5-2 GB an hour), depending on how much moves. Nothing is sent anywhere.
 
 Settings: `[history]`, `[media]`, `[events]`, `[vision]`.

@@ -78,11 +78,31 @@ def _ffmpeg() -> str | None:
         return shutil.which("ffmpeg")
 
 
+def screen_frame_source(blocked=lambda title: False, max_side: int = 1920):
+    """Frames of the whole primary screen for a recording: .env windows blacked out (the same rule as
+    screen sharing), scaled to at most max_side and with even sides (H.264 needs that)."""
+    import cv2
+
+    from ..app.screen import ScreenShare
+    share = ScreenShare(None, extra_blocked=blocked)
+
+    def frame():
+        img = share.frame()
+        if img is None:
+            return None
+        h, w = img.shape[:2]
+        s = min(1.0, max_side / max(h, w))
+        nw, nh = int(w * s) // 2 * 2, int(h * s) // 2 * 2
+        return img if (nw, nh) == (w, h) else cv2.resize(img, (nw, nh), interpolation=cv2.INTER_AREA)
+    return frame
+
+
 class VideoRecorder:
-    """Records the camera feed (and the mic) until stop()."""
+    """Records a frame source (the camera or the screen) and optionally the mic until stop()."""
 
     def __init__(self, frame_source, out_dir: Path, fps: float = 30.0, mic_device=None,
-                 with_audio: bool = True):
+                 with_audio: bool = True, prefix: str = "alfred"):
+        self.prefix = prefix
         self.frame_source = frame_source
         self.out_dir = Path(out_dir)
         self.fps = fps
@@ -109,7 +129,7 @@ class VideoRecorder:
             return self.path
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self.started = time.time()
-        self.path = self.out_dir / time.strftime("alfred_%Y-%m-%d_%H-%M-%S.mp4", time.localtime(self.started))
+        self.path = self.out_dir / time.strftime(f"{self.prefix}_%Y-%m-%d_%H-%M-%S.mp4", time.localtime(self.started))
         self._stop.clear()
         self.frames = 0
         self._audio = []

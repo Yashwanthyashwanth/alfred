@@ -120,6 +120,7 @@ class AppState:
         import re as _re
         extra = self.cfg.get("screen.blocked_titles", ["api key", "password"])
         self._blocked_re = _re.compile("|".join(_re.escape(p) for p in extra), _re.I) if extra else None
+        self.media.blocked = self.blocked_title
 
     # ---- the hand-tracked board ("open interface") ----------------------------------------------
 
@@ -1042,8 +1043,7 @@ def main(native: bool = True, port: int = 8765, show: bool = True, minimized: bo
         build(state)
 
     def shutdown():
-        if state.media.recorder and state.media.recorder.recording:
-            state.media.stop_recording()   # finish the MP4 properly
+        state.media.stop_all()   # finish any MP4 properly
         state.history.stop()
         if state.analyzer:
             state.analyzer.stop()

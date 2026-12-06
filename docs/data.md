@@ -35,8 +35,8 @@ Schema changes are additive only (`CREATE ... IF NOT EXISTS`, new columns with d
 | `backups\` | Database snapshots | size of memory.db each |
 | `exports\` | (unused) | — |
 
-Photos and videos you ask for live outside `data\`: `Pictures\alfred-photos` and
-`Videos\alfred-video-recording`.
+Photos and videos you ask for (including screen recordings, `alfred-screen_*.mp4`) live outside `data\`:
+`Pictures\alfred-photos` and `Videos\alfred-video-recording`.
 
 ## Backups
 

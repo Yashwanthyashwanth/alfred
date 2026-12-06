@@ -50,6 +50,9 @@ Every key in `config.example.toml` must appear in this file (CI checks it).
 | `screen.blocked_titles` | `[api key, password]` | Window titles never shared |
 | `history.change_threshold` | `0.06` | How different a settled scene must be to keep a frame |
 | `history.heartbeat_s` | `600` | Keep one frame this often when nothing changes |
+| `media.screen_fps` | `15` | Frames a second for screen recordings |
+| `media.screen_audio` | `false` | Also record the mic in screen recordings |
+| `media.screen_max_minutes` | `60` | A screen recording stops by itself after this long |
 | `media.photos_dir` / `videos_dir` | `""` | Empty = Pictures\alfred-photos, Videos\alfred-video-recording |
 | `wake.enabled` | `true` | Listen for "Alfred" while the app runs |
 | `analysis.enabled` / `faces` | `true` | Scene analysis; face recognition |

@@ -16,7 +16,7 @@ how to stop each.
 | Frames of the shared board window (1/s) | Google (Gemini Live) | While the board is open and Live runs | Close the board, or stop Live |
 | News feed, web pages, YouTube | Google News RSS, sites you open | When you ask | — |
 
-Never sent: `.env` files or other secrets (blocked in code), face embeddings, the database itself.
+Never sent: screen recordings (they stay in your videos folder), `.env` files or other secrets (blocked in code), face embeddings, the database itself.
 The wake word, scene analysis, faces, camera history and local voice are fully local.
 
 On Gemini's free tier, Google may use what Alfred sends to improve its products (Yashwanth accepted

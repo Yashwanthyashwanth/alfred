@@ -3,13 +3,16 @@ typed chat and the app buttons all do the same thing."""
 
 from __future__ import annotations
 
-from .media import VideoRecorder, photos_dir, take_photo, videos_dir
+import threading
+
+from .media import VideoRecorder, photos_dir, screen_frame_source, take_photo, videos_dir
 
 MEDIA_TOOLS = [
     ("take_photo", "Take a photo with the webcam right now (full quality). Use when asked to take "
      "a photo or picture.", {"note": ("STRING", "what the photo is of, if known")}, []),
     ("start_recording", "Start recording a video from the webcam with sound.", {}, []),
-    ("stop_recording", "Stop the video recording and save it.", {}, []),
+    ("stop_recording", "Stop the video recording (camera or screen) and save it.", {}, []),
+    ("start_screen_recording", "Start recording the screen to a video file.", {}, []),
 ]
 MEDIA_TOOL_NAMES = {n for n, *_ in MEDIA_TOOLS}
 MEDIA_PROMPT = ""
@@ -23,6 +26,9 @@ class MediaControl:
         self.history = history
         self.on_action = on_action
         self.recorder: VideoRecorder | None = None
+        self.screen_recorder: VideoRecorder | None = None
+        self.blocked = lambda title: False        # windows never recorded (.env and the user's blocked titles)
+        self._screen_timer: threading.Timer | None = None
 
     def _ensure_camera(self) -> None:
         if not self.camera.running:
@@ -60,11 +66,53 @@ class MediaControl:
         return f"Recording started; it will be saved to {path}"
 
     def stop_recording(self) -> str:
-        if not self.recorder or not self.recorder.recording:
-            return "Nothing is being recorded."
-        secs = self.recorder.seconds
-        path = self.recorder.stop()
-        self.camera.fps = 15
-        self.store.add_observation("video", f"recorded {secs:.0f} s video: {path}")
-        self.on_action(f"recording saved: {path} ({secs:.0f} s)")
-        return f"Saved a {secs:.0f}-second video to {path}"
+        """Stops whatever is recording: the camera, the screen, or both."""
+        done = []
+        if self.recorder and self.recorder.recording:
+            secs = self.recorder.seconds
+            path = self.recorder.stop()
+            self.camera.fps = 15
+            self.store.add_observation("video", f"recorded {secs:.0f} s video: {path}")
+            self.on_action(f"recording saved: {path} ({secs:.0f} s)")
+            done.append(f"Saved a {secs:.0f}-second video to {path}")
+        if self.screen_recorder and self.screen_recorder.recording:
+            done.append(self._stop_screen())
+        return " ".join(done) or "Nothing is being recorded."
+
+    # ---- the screen ----------------------------------------------------------------------------
+
+    def start_screen_recording(self) -> str:
+        if self.screen_recorder and self.screen_recorder.recording:
+            return f"Already recording the screen ({self.screen_recorder.seconds:.0f} s) to {self.screen_recorder.path}"
+        audio = bool(self.cfg.get("media.screen_audio", False))
+        self.screen_recorder = VideoRecorder(
+            screen_frame_source(self.blocked), videos_dir(self.cfg), fps=float(self.cfg.get("media.screen_fps", 15)),
+            mic_device=self.cfg.get("voice.input_device") or None, with_audio=audio, prefix="alfred-screen")
+        path = self.screen_recorder.start()
+        limit = float(self.cfg.get("media.screen_max_minutes", 60))
+        self._screen_timer = threading.Timer(limit * 60, self._auto_stop_screen)
+        self._screen_timer.daemon = True
+        self._screen_timer.start()
+        self.store.add_observation("video", f"started screen recording {path}")
+        self.on_action(f"screen recording started: {path}")
+        return (f"Recording the screen to {path}. It {'records your voice too' if audio else 'has no sound'} and stops by itself after "
+                f"{limit:.0f} minutes; say stop the recording to finish.")
+
+    def _auto_stop_screen(self) -> None:
+        if self.screen_recorder and self.screen_recorder.recording:
+            self.on_action(self._stop_screen() + " (time limit reached)")
+
+    def _stop_screen(self) -> str:
+        if self._screen_timer is not None:
+            self._screen_timer.cancel()
+            self._screen_timer = None
+        rec = self.screen_recorder
+        secs = rec.seconds
+        path = rec.stop()
+        self.store.add_observation("video", f"recorded {secs:.0f} s screen recording: {path}")
+        self.on_action(f"screen recording saved: {path} ({secs:.0f} s)")
+        return f"Saved a {secs:.0f}-second screen recording to {path}"
+
+    def stop_all(self) -> None:
+        """Finish any recording properly (app shutdown), so the MP4 is playable."""
+        self.stop_recording()
