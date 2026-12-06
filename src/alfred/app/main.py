@@ -88,7 +88,11 @@ class AppState:
                            restore_camera=self._board_restore_camera, ring_state=self.ring_state,
                            on_action=lambda text: self.actions.append(text),
                            max_faces=int(self.cfg.get("interface.max_faces", 150_000)),
-                           max_download_mb=float(self.cfg.get("interface.max_download_mb", 120)))
+                           max_download_mb=float(self.cfg.get("interface.max_download_mb", 120)),
+                           generate_model=str(self.cfg.get("interface.generate_model", "gemini-3.5-flash-lite")),
+                           blender_path=str(self.cfg.get("interface.blender_path", "")),
+                           api_key_env=str(self.cfg.get("brain.gemini.api_key_env", "GEMINI_API_KEY")),
+                           usage=self.alfred.usage)
         self.wake = None              # live.wake.WakeListener ("Alfred" wake word)
         self.start_live = None        # coroutine(initial_text, idle_close_s), set by the Talk tab
         self.loop = None

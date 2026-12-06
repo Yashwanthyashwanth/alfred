@@ -16,6 +16,7 @@ things on the board and sees it. It is [barehands](https://github.com/jaredrhod/
 | Clear / re-centre | "Clear the board" / "reset" | Clap (palms together) |
 | What is on it | "What's on the board?" | — |
 | Find a prop online | "Look online for a ferrari" (after it asks), then "download number two" | — |
+| Make a prop | "Make me a toy robot" | — |
 
 Gestures (done by barehands, on your laptop at about 30 frames a second): quick pinch opens or closes,
 pinch-drag moves, hold still while carrying to rotate in 3D, two hands scale, flick to throw. The
@@ -46,6 +47,19 @@ Every download gets a `credit.json` beside it and a line in `props\CREDITS.md` (
 most licences, CC-BY included, ask for credit; some are non-commercial, and the card says which. Downloads are checked
 (HTTPS only, Poly Haven's checksums, no files that aren't model files, nothing outside the folder). Not built yet:
 Poly Pizza (needs its own key and I couldn't verify its API) and making models on your GPU.
+**Making models.** If nothing online fits, Alfred offers to make one: "make me a toy robot", "a wooden stool with a
+drawer". Gemini Flash-Lite writes a Blender Python script from your description (one call, a second only if the first
+script fails), Alfred checks the script, and Blender runs it headless (no window, about 3 s) and exports a `.glb` to
+`Pictures\alfred-props\generated\<name>\` beside the script (`model.py`) and a `credit.json`. It is rescaled to about 1 m,
+centred and put on the ground, made of separate named parts (so "explode it" has parts to part), and opens on the board
+at once. Tried for real with "a toy robot", "a small wooden table with a drawer" and "a rocket ship with fins": each
+took 6-7 s and worked first time. It is toy-like: simple shapes, flat colours; good for furniture, vehicles, robots and
+tools, not for organic or detailed things. The script is model-written code, so before it runs it must pass a check
+(only `bpy`, `bmesh`, `mathutils`, `math`, `random`; nothing that opens files, the network, processes or Blender's
+settings) and it runs in a separate Blender process with a 120 s limit in a temporary folder. The check is a filter, not a
+sandbox; it is aimed at mistakes and the obvious tricks, which suits a script written for your own request. Needs
+Blender (the Store app, a normal install or PATH; `interface.blender_path` if it is elsewhere). Picture-to-3D on the GPU
+(TripoSR) is not built; this needs no big download.
 Settings: `[interface]` in [configuration](../configuration.md). Limits: needs Google Chrome, an
 internet connection the first time (the hand-tracking and 3D code load from public CDNs), and a webcam
 only one program can use at a time, so Alfred's own camera is off while the board is open. Alfred

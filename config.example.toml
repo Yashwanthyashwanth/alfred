@@ -66,6 +66,9 @@ props_dir = ""        # your 3D props and pictures; empty = Pictures\alfred-prop
 # SKETCHFAB_TOKEN=... in .env (free account); Poly Haven needs nothing.
 max_faces = 150000     # skip models with more triangles than this
 max_download_mb = 120  # refuse downloads bigger than this
+# "Make me a ..." : Gemini writes a Blender script, Blender (headless) builds it, the .glb lands in your props.
+generate_model = "gemini-3.5-flash-lite"   # the model that writes the script ("gemini-3.5-flash" is smarter, 20x fewer free calls)
+blender_path = ""      # empty = find Blender by itself (Microsoft Store app, normal install, or PATH)
 
 [voice]
 # "always": answer everything you say. "wake": answer only when you say "Alfred".

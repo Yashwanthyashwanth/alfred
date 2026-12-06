@@ -228,3 +228,37 @@ def test_write_page_leaves_the_original_untouched(tmp_path):
 
 def test_missing_page_falls_back_to_the_original(tmp_path):
     assert _board(tmp_path).write_page() == "stage.html"      # no stage.html in the fake install
+
+
+class FakeGenerator:
+    def __init__(self, rel):
+        self.rel, self.asked = rel, []
+
+    def make(self, description, name=""):
+        self.asked.append((description, name))
+        return self.rel, ("Made it." if self.rel else "I couldn't build that.")
+
+
+def test_make_model_shows_the_result_on_the_open_board(tmp_path, monkeypatch):
+    from alfred.interface.board import Board, call_interface_tool
+    gen = FakeGenerator("generated/stool/stool.glb")
+    b = Board(tmp_path, tmp_path / "props", generator=gen)
+    cmds = []
+    monkeypatch.setattr(b, "_post", lambda cmd: cmds.append(cmd) or True)
+    monkeypatch.setattr(b, "props", lambda: ["generated/stool/stool.glb"])
+    assert "Open the interface to see it" in call_interface_tool(b, "make_model", {"description": "a stool", "name": "stool"})
+    assert gen.asked == [("a stool", "stool")] and cmds == []
+    b.is_open = True
+    assert "Showing generated/stool/stool.glb" in b.make_model("a stool")
+    assert cmds == [{"a": "hand", "src": "generated/stool/stool.glb"}]
+    failed = Board(tmp_path, tmp_path / "props", generator=FakeGenerator(""))
+    assert failed.make_model("a dragon") == "I couldn't build that."
+
+
+def test_app_state_gives_the_board_its_generator_settings(tmp_path, monkeypatch):
+    from alfred.app.main import AppState
+    monkeypatch.setenv("ALFRED_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "config.toml").write_text('[interface]\ngenerate_model = "gemini-3.5-flash"\nblender_path = "C:/x/blender.exe"\n', encoding="utf-8")
+    gen = AppState().board.generator
+    assert (gen.model, gen.blender_path, gen.api_key_env) == ("gemini-3.5-flash", "C:/x/blender.exe", "GEMINI_API_KEY") and gen.usage is not None
