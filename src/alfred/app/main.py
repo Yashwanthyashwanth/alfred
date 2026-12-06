@@ -68,9 +68,7 @@ class AppState:
                                     change_threshold=float(self.cfg.get("history.change_threshold", 0.04)),
                                     heartbeat_s=float(self.cfg.get("history.heartbeat_s", 600)))
         self.media = MediaControl(self.cfg, self.alfred.store, self.camera, self.history,
-                                  on_action=lambda text: self.actions.append(text),
-                           max_faces=int(self.cfg.get("interface.max_faces", 150_000)),
-                           max_download_mb=float(self.cfg.get("interface.max_download_mb", 120)))
+                                  on_action=lambda text: self.actions.append(text))
         from ..display.client import DisplayClient
         from ..vision.media import photos_dir, videos_dir
         dd = Path(self.cfg.data_dir)
@@ -88,7 +86,9 @@ class AppState:
                            int(self.cfg.get("interface.port", 8794)), str(self.cfg.get("interface.ref", "eb23bed")),
                            display=self.display, on_share=self._board_share, release_camera=self._board_release_camera,
                            restore_camera=self._board_restore_camera, ring_state=self.ring_state,
-                           on_action=lambda text: self.actions.append(text))
+                           on_action=lambda text: self.actions.append(text),
+                           max_faces=int(self.cfg.get("interface.max_faces", 150_000)),
+                           max_download_mb=float(self.cfg.get("interface.max_download_mb", 120)))
         self.wake = None              # live.wake.WakeListener ("Alfred" wake word)
         self.start_live = None        # coroutine(initial_text, idle_close_s), set by the Talk tab
         self.loop = None
