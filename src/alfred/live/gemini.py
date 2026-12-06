@@ -34,6 +34,7 @@ NOTED_RE = re.compile(r"\b(noted|i(?:'ll| will| shall) (?:always )?remember|made
                       r"i(?:'ll| will| shall) keep\b.{0,40}\bin mind)", re.IGNORECASE)
 
 from ..display.client import DISPLAY_PROMPT, DISPLAY_TOOL_NAMES, DISPLAY_TOOLS, call_display_tool  # noqa: E402
+from ..interface.board import INTERFACE_PROMPT, INTERFACE_TOOL_NAMES, INTERFACE_TOOLS, call_interface_tool  # noqa: E402
 from ..memory.facts import FACT_TOOL_NAMES, FACT_TOOLS  # noqa: E402
 from ..vision.control import MEDIA_PROMPT, MEDIA_TOOL_NAMES, MEDIA_TOOLS  # noqa: E402
 
@@ -160,6 +161,7 @@ class GeminiLive:
         self.history = None      # vision.history.FrameHistory (full-quality event frames)
         self.media = None        # vision.control.MediaControl (photos, recordings)
         self.display = None      # display.client.DisplayClient (presentation window)
+        self.board = None        # interface.board.Board (hand-tracked 3D board)
         self.idle_close_s: float | None = None   # end the session after this much quiet (wake word)
         self.facts = None        # memory.facts.Facts
         self.face_fn = None      # jpeg -> [(person_id, display name, named?)]
@@ -214,7 +216,7 @@ class GeminiLive:
             + SCREEN_EXTRA.format(user=user) + WS_PROMPT.format(user=user) \
             + (self.facts.prompt_block(user) if self.facts else "") \
             + (EVENT_PROMPT.format(user=user) if self.record_events else "") \
-            + MEDIA_PROMPT.format(user=user) + DISPLAY_PROMPT.format(user=user) \
+            + MEDIA_PROMPT.format(user=user) + DISPLAY_PROMPT.format(user=user) + INTERFACE_PROMPT.format(user=user) \
             + ("\n\nCURRENT FILE PERMISSIONS: " + (self.workspace.describe() if self.workspace
                else "file and program tools are switched off right now; they may be switched on later."))
         speech = types.SpeechConfig(
@@ -235,7 +237,7 @@ class GeminiLive:
                     k: types.Schema(type=typ, description=d) for k, (typ, d) in props.items()},
                     required=req))
             for name, desc, props, req in CONTROL_TOOLS + WS_TOOLS
-            + ([EVENT_TOOL] if self.record_events else []) + MEDIA_TOOLS + DISPLAY_TOOLS
+            + ([EVENT_TOOL] if self.record_events else []) + MEDIA_TOOLS + DISPLAY_TOOLS + INTERFACE_TOOLS
             + SESSION_TOOLS + FACT_TOOLS])
         return types.LiveConnectConfig(
             response_modalities=["AUDIO"],
@@ -435,6 +437,9 @@ class GeminiLive:
                     elif fc.name in DISPLAY_TOOL_NAMES:
                         result = await asyncio.to_thread(call_display_tool, self.display, fc.name, args)
                         self.on_event("tool", f"🖥 {result[:120]}")
+                    elif fc.name in INTERFACE_TOOL_NAMES:
+                        result = await asyncio.to_thread(call_interface_tool, self.board, fc.name, args)
+                        self.on_event("tool", f"board: {result[:120]}")
                     elif fc.name in MEDIA_TOOL_NAMES:
                         if self.media is None:
                             result = "The camera isn't available in this session."

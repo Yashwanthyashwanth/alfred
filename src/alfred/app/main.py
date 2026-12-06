@@ -77,6 +77,16 @@ class AppState:
                                 dd / "frames", dd / "thumbs", dd / "events"],
             extra_roots=lambda: list(self.workspace.folders) if self.workspace else [])
         self.display.on_action = lambda text: self.actions.append(text)
+        self.camera_was_on = False
+        self.camera_switch_target: bool | None = None   # the Camera card's switch follows this (set from threads)
+        from ..interface.board import Board
+        from ..vision.media import _known_folder
+        self.board = Board(self.cfg.path("interface.dir", "interface"),
+                           Path(self.cfg.get("interface.props_dir") or _known_folder("pictures", "Pictures") / "alfred-props"),
+                           int(self.cfg.get("interface.port", 8794)), str(self.cfg.get("interface.ref", "eb23bed")),
+                           display=self.display, on_share=self._board_share, release_camera=self._board_release_camera,
+                           restore_camera=self._board_restore_camera, ring_state=self.ring_state,
+                           on_action=lambda text: self.actions.append(text))
         self.wake = None              # live.wake.WakeListener ("Alfred" wake word)
         self.start_live = None        # coroutine(initial_text, idle_close_s), set by the Talk tab
         self.loop = None
@@ -110,6 +120,47 @@ class AppState:
         import re as _re
         extra = self.cfg.get("screen.blocked_titles", ["api key", "password"])
         self._blocked_re = _re.compile("|".join(_re.escape(p) for p in extra), _re.I) if extra else None
+
+    # ---- the hand-tracked board ("open interface") ----------------------------------------------
+
+    def _board_share(self, share) -> None:
+        """The board window becomes what Alfred sees (like picking it in the Screen handover card)."""
+        from .screen import Controller
+        if share is None:
+            if self.share is not None and getattr(self.share, "label", "") == "board":
+                self.share = None
+                self.controller = None
+                if self.live:
+                    self.live.controller = None
+            return
+        self.share = share
+        self.controller = Controller(share)          # off until you allow control, as with any shared window
+        self.controller.on_action = lambda text: self.actions.append(text)
+        if self.live:
+            self.live.controller = self.controller
+
+    def _board_release_camera(self) -> None:
+        """Chrome needs the webcam for hand tracking: stop Alfred's own capture first."""
+        self.camera_was_on = self.camera.running
+        if self.camera_was_on:
+            self.camera.stop()
+            self.camera_switch_target = False
+
+    def _board_restore_camera(self) -> None:
+        if self.camera_was_on:
+            self.camera_switch_target = True
+
+    def ring_state(self) -> str:
+        """What the board's ring shows: speaking, thinking, listening or idle."""
+        lv = self.live
+        if lv is None:
+            return "idle"
+        now = time.time()
+        if lv.player.playing_until > now:
+            return "speaking"
+        if lv._awaiting_audio and now - lv._last_heard < 20:
+            return "thinking"
+        return "listening" if now - lv._last_heard < 3 else "idle"
 
     def models(self):
         """One set of local vision models (CLIP, faces, objects) shared by every feature."""
@@ -242,6 +293,9 @@ def build(state: AppState) -> None:
                 hist_note = ui.label("").classes("spec")
 
                 def refresh_media():
+                    if state.camera_switch_target is not None:   # the board took or returned the webcam
+                        cam_switch.value = state.camera_switch_target
+                        state.camera_switch_target = None
                     # camera history runs whenever the camera is on
                     if state.camera.running and not state.history.running:
                         state.history.start()
@@ -486,12 +540,19 @@ def build(state: AppState) -> None:
 
                 def refresh_share():
                     if not state.share:
+                        if share_btn.text == "Stop sharing":     # the board closed: reset the card
+                            stop_share()
                         return
+                    if share_btn.text != "Stop sharing":       # the board opened: show it like any share
+                        share_btn.set_text("Stop sharing")
+                        share_btn.props("color=negative")
+                        share_img.set_visibility(True)
+                        control_sw.enable()
                     jpg = state.share.jpeg(max_side=640, quality=50)
                     if jpg:
                         share_img.set_source("data:image/jpeg;base64," + base64.b64encode(jpg).decode())
                         mode = "controls" if state.controller and state.controller.enabled else "sees"
-                        share_note.set_text(f"Alfred {mode}: {state.share.title}"
+                        share_note.set_text((f"sharing: {state.share.label}" if state.share.label else f"Alfred {mode}: {state.share.title}")
                                             + ("" if state.live else " (start Live voice to talk about it)"))
                     else:
                         share_note.set_text(state.share.hidden_reason or "nothing to show")
@@ -680,7 +741,7 @@ def build(state: AppState) -> None:
                                                 state.alfred, state.workspace,
                                                 on_tool=lambda s: add_msg("tool", s),
                                                 media=state.media, display=state.display,
-                                                facts=state.facts)
+                                                facts=state.facts, board=state.board)
                                         reply = await state.toolchat.ask(text)
                                     except Exception as e:
                                         reply = f"(error: {e})"
@@ -746,6 +807,7 @@ def build(state: AppState) -> None:
                             state.live.history = state.history
                             state.live.media = state.media
                             state.live.display = state.display
+                            state.live.board = state.board
                             state.live.facts = state.facts
                             state.live.people = state.people
                             if state.cfg.get("analysis.faces", True):

@@ -6,7 +6,7 @@ tier ($0 billed; free-tier data may be used to improve Google's products). The U
 
 | Job | Model | Where | Free-tier limit | Paid price | Fallback |
 | --- | --- | --- | --- | --- | --- |
-| Live voice, camera, screen, tools | `gemini-4-live` | Cloud | 65K tokens/min, no daily cap | $3/$12 per 1M audio in/out | Reconnect; none |
+| Live voice, camera, screen, board, tools | `gemini-4-live` | Cloud | 65K tokens/min, no daily cap | $3/$12 per 1M audio in/out | Reconnect; none |
 | Typed chat with tools, picture picking, summaries, diary judge | `gemini-3.5-flash-lite` | Cloud | 15 req/min, 500/day | $0.30 in / $2.50 out per 1M | `gemini-3.5-flash` |
 | (avoid) | `gemini-3.8-flash` | Cloud | 5 req/min, 20/day | $0.75 / $3.75 per 1M | — |
 | Memory meaning search | `gemini-embedding-2` (768) | Cloud | Not published; rate-limited | $0.20 per 1M text tokens | `e5-small` local |

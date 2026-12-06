@@ -25,9 +25,10 @@ def _declarations(types):
             "query": types.Schema(type="STRING", description="what to look for")},
             required=["query"]))]
     from ..display.client import DISPLAY_TOOLS
+    from ..interface.board import INTERFACE_TOOLS
     from ..memory.facts import FACT_TOOLS
     from ..vision.control import MEDIA_TOOLS
-    for name, desc, props, req in TOOLS + MEDIA_TOOLS + DISPLAY_TOOLS + FACT_TOOLS:
+    for name, desc, props, req in TOOLS + MEDIA_TOOLS + DISPLAY_TOOLS + INTERFACE_TOOLS + FACT_TOOLS:
         decls.append(types.FunctionDeclaration(
             name=name, description=desc,
             parameters=types.Schema(type="OBJECT", properties={
@@ -38,13 +39,14 @@ def _declarations(types):
 
 class ToolChat:
     def __init__(self, alfred, workspace, on_tool=lambda text: None, media=None, display=None,
-                 facts=None):
+                 facts=None, board=None):
         from google import genai
         self.alfred = alfred
         self.workspace = workspace
         self.on_tool = on_tool
         self.media = media
         self.display = display
+        self.board = board
         self.facts = facts
         cfg = alfred.cfg
         self.model = cfg.get("brain.gemini.model", "gemini-3.5-flash-lite")
@@ -123,6 +125,7 @@ class ToolChat:
                 args = dict(fc.args or {})
                 self.on_tool(f"{fc.name} {args.get('path') or args.get('command') or args.get('query') or ''}")
                 from ..display.client import DISPLAY_TOOL_NAMES, call_display_tool
+                from ..interface.board import INTERFACE_TOOL_NAMES, call_interface_tool
                 from ..memory.facts import FACT_TOOL_NAMES
                 from ..vision.control import MEDIA_TOOL_NAMES
                 if fc.name in FACT_TOOL_NAMES and self.facts is not None:
@@ -131,6 +134,9 @@ class ToolChat:
                         result = "saved"
                     else:
                         result = f"forgot {self.facts.forget(str(args.get('contains', '')))}"
+                elif fc.name in INTERFACE_TOOL_NAMES:
+                    import asyncio as _a
+                    result = await _a.to_thread(call_interface_tool, self.board, fc.name, args)
                 elif fc.name in DISPLAY_TOOL_NAMES:
                     import asyncio as _a
                     result = await _a.to_thread(call_display_tool, self.display, fc.name, args)

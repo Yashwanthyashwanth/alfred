@@ -27,6 +27,7 @@ services are used for live voice and some vision/text calls; everything stored s
 | Memory | `memory/store.py`, `retrieval.py`, `semantic.py`, `facts.py`, `backup.py` | Event log (utterances, frames, observations, actions), BM25 + model-tagged vectors + RRF search, facts, snapshots |
 | Vision | `vision/history.py`, `analysis.py`, `events.py`, `image_index.py`, `picker.py`, `media.py`, `control.py` | Frame history, objects/activity/faces, event diary, picture search, photos and video |
 | Display | `display/window.py`, `client.py`, `system.py` | Separate window for photos, news, web, YouTube; volume and brightness |
+| Interface | `interface/board.py` | Downloads and runs barehands (hand-tracked 3D board) as a separate program; opens it full screen, shares its window with Live, drives it by voice |
 | Tools | `tools/workspace.py`, `agent.py`, `app/screen.py` | Files & programs in shared folders, typed chat with tools, screen sharing and control |
 | Brains | `brain/` | Text chat providers (Ollama, Gemini, OpenAI, Groq, Claude) with fallback |
 | Local voice | `speech/` | `alfred voice`: Whisper + Kokoro/Indic Parler, fully local |

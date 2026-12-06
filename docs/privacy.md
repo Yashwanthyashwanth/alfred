@@ -11,6 +11,9 @@ how to stop each.
 | Conversation text for a one-line summary | Google (Flash-Lite) | When a Live session ends | — (planned switch) |
 | Camera frames for the standalone diary judge | Google (Flash-Lite) | Only if that watcher runs with the Gemini judge | Choose the Qwen3-VL judge |
 | Typed chat with the Gemini brain | Google | When you type with that brain selected | Pick `ollama` in Models |
+| Board code, one time (`git clone` of barehands) | GitHub | First `open interface` | Don't open the interface |
+| Hand-tracking and 3D code (MediaPipe, three.js) | Public CDNs (Google, jsDelivr/unpkg) download only; your video is not uploaded | Each time the board page loads | Don't open the interface |
+| Frames of the shared board window (1/s) | Google (Gemini Live) | While the board is open and Live runs | Close the board, or stop Live |
 | News feed, web pages, YouTube | Google News RSS, sites you open | When you ask | — |
 
 Never sent: `.env` files or other secrets (blocked in code), face embeddings, the database itself.

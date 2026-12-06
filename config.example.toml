@@ -57,6 +57,12 @@ top_k = 8
 # and refuses new ones past it, so they never crowd the model.
 instruction_budget_tokens = 1500
 
+[interface]
+# "Alfred, open interface": the hand-tracked 3D board (barehands), downloaded into interface/ on first use.
+port = 8794
+ref = "eb23bed"        # pinned barehands commit; empty = latest
+props_dir = ""        # your 3D props and pictures; empty = Pictures\alfred-props
+
 [voice]
 # "always": answer everything you say. "wake": answer only when you say "Alfred".
 # Everything you say is stored in memory either way.

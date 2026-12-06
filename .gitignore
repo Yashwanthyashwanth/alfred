@@ -14,5 +14,6 @@ config.toml
 # personal data and downloaded models never go to git
 data/
 models/
+interface/
 *.onnx
 *.bin

@@ -91,6 +91,7 @@ class ScreenShare:
         self.hwnd = hwnd
         self.title = title
         self._local = threading.local()
+        self.label = ""                                        # shown instead of the window title (e.g. "board")
         self.region: tuple[int, int, int, int] | None = None  # last captured area, screen px
         self.hidden_reason: str | None = None
 
