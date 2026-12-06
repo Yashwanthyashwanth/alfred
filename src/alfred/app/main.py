@@ -68,7 +68,9 @@ class AppState:
                                     change_threshold=float(self.cfg.get("history.change_threshold", 0.04)),
                                     heartbeat_s=float(self.cfg.get("history.heartbeat_s", 600)))
         self.media = MediaControl(self.cfg, self.alfred.store, self.camera, self.history,
-                                  on_action=lambda text: self.actions.append(text))
+                                  on_action=lambda text: self.actions.append(text),
+                           max_faces=int(self.cfg.get("interface.max_faces", 150_000)),
+                           max_download_mb=float(self.cfg.get("interface.max_download_mb", 120)))
         from ..display.client import DisplayClient
         from ..vision.media import photos_dir, videos_dir
         dd = Path(self.cfg.data_dir)

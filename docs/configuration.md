@@ -64,6 +64,8 @@ Every key in `config.example.toml` must appear in this file (CI checks it).
 | `backup.max_free_fraction` | `0.10` | Never more than this share of free disk |
 | `interface.port` | `8794` | Port of the local hand-controlled board (barehands) |
 | `interface.ref` | `eb23bed` | barehands commit downloaded on first use; empty = latest |
+| `interface.max_faces` | `150000` | Online model search skips models with more faces than this |
+| `interface.max_download_mb` | `120` | Online model downloads bigger than this are refused |
 | `interface.props_dir` | empty | Folder of your 3D props and pictures; empty = Pictures\alfred-props |
 | `plans.<provider>.tier` / `monthly_budget_usd` | `free` (gemini) | Usage tab plan and budget (not in the example) |
 | `pricing.<model>.*` | built-in table | Price overrides, USD per 1M tokens (not in the example) |

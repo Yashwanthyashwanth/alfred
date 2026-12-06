@@ -62,6 +62,10 @@ instruction_budget_tokens = 1500
 port = 8794
 ref = "eb23bed"        # pinned barehands commit; empty = latest
 props_dir = ""        # your 3D props and pictures; empty = Pictures\alfred-props
+# Free models from Sketchfab / Poly Haven when a prop is missing (it asks you first). Sketchfab downloads need
+# SKETCHFAB_TOKEN=... in .env (free account); Poly Haven needs nothing.
+max_faces = 150000     # skip models with more triangles than this
+max_download_mb = 120  # refuse downloads bigger than this
 
 [voice]
 # "always": answer everything you say. "wake": answer only when you say "Alfred".
