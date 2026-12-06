@@ -161,11 +161,11 @@ class AppState:
         """Windows the user never wants shared, beyond the built-in .env rule."""
         return bool(self._blocked_re and self._blocked_re.search(title or ""))
 
-    def visual_jpeg(self, see_camera: bool) -> bytes | None:
-        """What Alfred sees in Live: the shared screen if any, else the webcam."""
+    def visual_jpeg(self) -> bytes | None:
+        """What Alfred sees in Live: the shared screen if any, else the webcam while it is on."""
         if self.share is not None:
             return self.share.jpeg(max_side=1280, quality=70)
-        return self.camera.jpeg(768, 80) if see_camera else None
+        return self.camera.jpeg(768, 80) if self.camera.running else None
 
     def reload(self, cfg):
         self.cfg = cfg
@@ -293,8 +293,7 @@ def build(state: AppState) -> None:
                         cam_img.set_source("data:image/jpeg;base64," + base64.b64encode(jpg).decode())
                         sending = state.live is not None and state.live.camera
                         cam_note.set_text("Alfred can see this (1 frame per second goes to Gemini)."
-                                          if sending else "Preview only. Alfred sees it when Live "
-                                          "is running with 'Let Alfred see' on.")
+                                          if sending else "Preview only. Alfred sees it while Live is running.")
                 ui.timer(1 / 8, refresh_cam)
 
 
@@ -616,7 +615,6 @@ def build(state: AppState) -> None:
                             mute = ui.switch("Mute mic", value=False)
                             phones = ui.switch("Headphones on (let me interrupt)",
                                                value=not bool(state.cfg.get("live.half_duplex", True)))
-                            see = ui.switch("Let Alfred see (camera)", value=True)
                             wake_sw = ui.switch("Wake word \"Alfred\"",
                                                 value=bool(state.cfg.get("wake.enabled", True)))
                             login_sw = ui.switch("Start Alfred when I log in",
@@ -717,9 +715,7 @@ def build(state: AppState) -> None:
                             elif kind == "status":
                                 status.set_text(data)
                             elif kind == "camera":
-                                see.value = bool(data)
-                                if not data and state.camera.running:
-                                    cam_switch.value = False   # really switch the webcam off
+                                cam_switch.value = bool(data)   # the Camera card's switch is the only camera control
 
                         async def toggle_live():
                             if state.live_task and not state.live_task.done():
@@ -733,13 +729,12 @@ def build(state: AppState) -> None:
                                     await state.live.send_text(initial_text)
                                 return
                             from ..live.gemini import GeminiLive
-                            if see.value and not state.camera.running:
-                                state.camera.start()
-                                cam_switch.value = True
+                            if not state.camera.running:
+                                cam_switch.value = True   # starts the webcam; Alfred sees it while Live runs
                             try:
                                 state.live = GeminiLive(
-                                    state.alfred, camera=see.value, out=lambda s: None,
-                                    frame_source=lambda: state.visual_jpeg(see.value),
+                                    state.alfred, camera=True, out=lambda s: None,
+                                    frame_source=state.visual_jpeg,
                                     on_event=on_event)
                             except Exception as e:
                                 ui.notify(f"Can't start Live: {e}", type="negative", timeout=8000)
