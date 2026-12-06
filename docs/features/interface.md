@@ -31,7 +31,7 @@ and keyboard control stays off unless you switch it on. The ring on the board sh
 (idle, listening, thinking, speaking), driven from Live.
 
 Props: put `.glb` / `.gltf` models and pictures in `Pictures\alfred-props` (or `interface.props_dir`).
-Models in a `holo` subfolder render as a blue hologram wireframe. Export from Blender as glTF.
+Models in a `holo` subfolder render as a blue hologram wireframe. Export from Blender as glTF. An empty props\nfolder gets three generated samples the first time you open the board (no download, no licence):\n`sample_engine` (14 parts, to try `explode`), `sample_rocket` and, as a hologram, `sample_tower`. They are\nnever written into a folder that already has models or pictures.
 
 Settings: `[interface]` in [configuration](../configuration.md). Limits: needs Google Chrome, an
 internet connection the first time (the hand-tracking and 3D code load from public CDNs), and a webcam

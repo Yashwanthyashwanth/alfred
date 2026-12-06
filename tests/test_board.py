@@ -159,3 +159,34 @@ def test_ring_state_follows_live():
     assert ring(SimpleNamespace(live=live)) == "listening"
     live = SimpleNamespace(player=SimpleNamespace(playing_until=0), _awaiting_audio=False, _last_heard=now - 60)
     assert ring(SimpleNamespace(live=live)) == "idle"
+
+
+def _glb_json(path):
+    import struct
+    data = path.read_bytes()
+    assert data[:4] == b"glTF" and struct.unpack("<I", data[8:12])[0] == len(data)
+    n = struct.unpack("<I", data[12:16])[0]
+    return json.loads(data[20:20 + n])
+
+
+def test_sample_props_are_valid_and_never_overwrite_yours(tmp_path):
+    from alfred.interface.samples import write_samples
+    made = write_samples(tmp_path / "props")
+    assert [p.relative_to(tmp_path / "props").as_posix() for p in made] == [
+        "models/sample_engine.glb", "models/sample_rocket.glb", "holo/sample_tower.glb"]
+    for p in made:
+        doc = _glb_json(p)
+        assert doc["asset"]["version"] == "2.0" and len(doc["nodes"]) >= 5
+        assert all("min" in a and "max" in a for a in doc["accessors"][0::3])    # positions need their bounds
+    assert len(_glb_json(made[0])["nodes"]) == 14         # the engine has parts for "explode"
+    assert write_samples(tmp_path / "props") == []        # a folder with models is left alone
+    mine = tmp_path / "mine"
+    mine.mkdir()
+    (mine / "car.glb").write_bytes(b"glTF")
+    assert write_samples(mine) == [] and [p.name for p in mine.iterdir()] == ["car.glb"]
+
+
+def test_opening_creates_sample_props_in_an_empty_props_folder(tmp_path):
+    b = _board(tmp_path)
+    b.write_config()
+    assert (tmp_path / "props" / "models" / "sample_engine.glb").is_file()
