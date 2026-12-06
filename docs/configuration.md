@@ -29,6 +29,7 @@ Every key in `config.example.toml` must appear in this file (CI checks it).
 | `memory.gemini_embedding_model` | `gemini-embedding-2` | Gemini embedding model |
 | `memory.gemini_embedding_dim` | `768` | Its output size (128–3072) |
 | `memory.top_k` | `8` | Memories returned per search |
+| `memory.instruction_budget_tokens` | `1500` | Room for standing instructions in Live's prompt; warns at 75%, refuses new ones past it |
 | `voice.mode` | `wake` | `alfred voice`: answer always, or only after "Alfred" |
 | `voice.wake_words` | `alfred`, ಆಲ್ಫ್ರೆಡ್ | Words for `alfred voice` |
 | `voice.stt_model` / `stt_device` / `stt_compute_type` | `large-v3-turbo`, `auto`, `auto` | Whisper for local voice |

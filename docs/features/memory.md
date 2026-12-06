@@ -7,6 +7,7 @@ again by meaning ("that hilarious frog picture a few months back").
 | --- | --- | --- |
 | Ask about the past | "When did I last see my keys?", "Do you remember…" | — |
 | Correct Alfred | "No, that's my father, not me" (saved as a fact) | Facts & corrections card |
+| Give a standing instruction | "From now on…", "you should never…" (saved as an instruction) | Same card |
 | Forget a fact | "Forget that" | ✕ on the fact |
 | Forget recent time | "Forget the last 10 minutes" | — |
 | Pause/resume recording | "Pause recording" / "resume recording" | — |
@@ -25,6 +26,11 @@ Search (`memory_search` tool → `Retriever.search`):
 5. Reciprocal-rank fusion (k = 20), ±2 minute temporal join, facts ×1.5, actions ×1.2, a mild recency
    preference except for reminiscing questions, duplicates collapsed, top 8.
 
-Facts: the 20 newest go into each Live session; the rest are found by meaning. Vectors are tagged by
+Facts: the 20 newest go into each Live session; the rest are found by meaning. Standing instructions
+(fact kind `instruction`) all go into every session, within `memory.instruction_budget_tokens`
+(1500, about 4 characters a token): at 75% Alfred tells you to review them and the Facts card shows
+the meter; past 100% new ones are refused until you remove or merge some. Saving one returns related
+instructions so Alfred asks you which to keep when they conflict. If you give an instruction or Alfred
+claims it saved something without calling `remember_fact`, a silent turn makes it save (or skip). Vectors are tagged by
 model and rebuilt from the text at any time; offline, the local model indexes immediately and Gemini
 catches up when reachable. See [data](../data.md) and [decision 0004](../decisions/0004-model-tagged-vectors.md).

@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS fact (
     id INTEGER PRIMARY KEY,
     ts REAL NOT NULL,
     text TEXT NOT NULL,
-    kind TEXT NOT NULL DEFAULT 'fact',      -- fact | correction | preference
+    kind TEXT NOT NULL DEFAULT 'fact',      -- fact | correction | preference | instruction
     active INTEGER NOT NULL DEFAULT 1
 );
 """
@@ -65,17 +65,52 @@ class Facts:
         scored = [(sum(w in f["text"].lower() for w in words), f) for f in facts]
         return [f for s, f in sorted(scored, key=lambda x: -x[0]) if s > 0][:limit]
 
+    budget_tokens = 1500   # standing instructions always ride in the prompt; past this they crowd it
+
+    def instructions(self) -> list[dict]:
+        return [f for f in self.all() if f["kind"] == "instruction"]
+
+    def instruction_usage(self) -> tuple[int, int]:
+        """(tokens the standing instructions take, budget). ~4 characters per token."""
+        return sum(len(f["text"]) + 3 for f in self.instructions()) // 4, self.budget_tokens
+
+    def add_instruction(self, text: str, user: str = "Yashwanth") -> str:
+        """Save a standing instruction, flag similar ones that may conflict, warn near the budget."""
+        used, budget = self.instruction_usage()
+        if used + len(text) // 4 > budget:
+            return (f"Not saved: standing instructions are full ({used}/{budget} tokens). Tell {user} and ask "
+                    "which ones to remove or merge first.")
+        similar = [f for f in self.matching(text, 5) if f["kind"] == "instruction"
+                   and f["text"].strip().lower() != text.strip().lower()][:3]
+        self.add(text, "instruction")
+        used, budget = self.instruction_usage()
+        out = f"Saved instruction (standing instructions: {used}/{budget} tokens)."
+        if similar:
+            out += (" Related ones already saved: " + " | ".join(f["text"] for f in similar) + f". If the new one "
+                    f"contradicts any of these, ask {user} which to keep and forget_fact the other.")
+        if used >= 0.75 * budget:
+            out += f" Tell {user} the instruction list is {100 * used // budget}% full and should be reviewed soon."
+        return out
+
     def prompt_block(self, user: str = "Yashwanth", limit: int = 20) -> str:
-        """The most recent facts only; older ones are found through memory_search."""
-        facts = self.all()[-limit:]
-        if not facts:
-            return ""
-        return "\n\nFACTS (true; override anything else):\n" + "\n".join(f"- {f['text']}" for f in facts)
+        """All standing instructions, plus the most recent facts (older ones via memory_search)."""
+        rules = self.instructions()
+        facts = [f for f in self.all() if f["kind"] != "instruction"][-limit:]
+        out = ""
+        if rules:
+            out += f"\n\nSTANDING INSTRUCTIONS from {user} (always follow):\n" + "\n".join(f"- {f['text']}" for f in rules)
+            used, budget = self.instruction_usage()
+            if used >= 0.75 * budget:
+                out += (f"\n(These are {100 * used // budget}% of their budget: early in the conversation, tell {user} "
+                        "they should be reviewed, and ask about any that conflict.)")
+        if facts:
+            out += "\n\nFACTS (true; override anything else):\n" + "\n".join(f"- {f['text']}" for f in facts)
+        return out
 
 
 FACT_TOOLS = [
     ("remember_fact", "Save a fact or correction now, as a standalone sentence.",
-     {"fact": ("STRING", "the fact"), "kind": ("STRING", "fact, correction or preference")}, ["fact"]),
+     {"fact": ("STRING", "the fact"), "kind": ("STRING", "fact, correction, preference or instruction")}, ["fact"]),
     ("forget_fact", "Remove a saved fact.", {"contains": ("STRING", "words from it")}, ["contains"]),
 ]
 FACT_TOOL_NAMES = {n for n, *_ in FACT_TOOLS}
@@ -83,5 +118,6 @@ FACT_PROMPT = """
 
 CORRECTIONS: when {user} corrects you ("no, that's wrong", "that's not my father"), first call \
 remember_fact with the corrected fact, then act on it straight away and don't repeat the mistake. \
-Never claim you've noted something unless you called remember_fact. If you are unsure which file \
+When {user} tells you how to behave from now on, save it with kind instruction. Never claim \
+you've noted or saved something unless you called remember_fact this turn. If you are unsure which file \
 or photo {user} means, show the closest few candidates and ask, rather than asserting."""

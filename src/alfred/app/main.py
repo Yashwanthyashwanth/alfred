@@ -84,6 +84,7 @@ class AppState:
         from ..memory.facts import Facts
         from ..vision.analysis import People
         self.facts = Facts(self.alfred.store)
+        self.facts.budget_tokens = int(self.cfg.get("memory.instruction_budget_tokens", 1500))
         self.people = People(self.alfred.store, self.cfg.data_dir)
         self._models = None
         self.index = None

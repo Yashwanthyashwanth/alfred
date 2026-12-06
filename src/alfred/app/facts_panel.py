@@ -12,6 +12,7 @@ def build_facts_panel(state) -> None:
         ui.label("Facts & corrections").classes("text-lg font-medium")
         ui.label("Things Alfred must always get right. It adds to this when you correct it by voice "
                  "(\"no, that's my father\"); you can add or remove them here too.").classes("spec")
+        budget_label = ui.label("").classes("metric-label")
         col = ui.column().classes("w-full gap-0")
         with ui.row().classes("w-full items-center no-wrap gap-2"):
             box = ui.input(placeholder="e.g. 204554.jpg is me and my father").props("dense outlined").classes("flex-1")
@@ -25,13 +26,17 @@ def build_facts_panel(state) -> None:
     def draw():
         facts = state.facts.all()
         shown["n"] = len(facts)
+        used, budget = state.facts.instruction_usage()
+        n_rules = len(state.facts.instructions())
+        warn = " - time to review them" if used >= 0.75 * budget else ""
+        budget_label.text = f"Standing instructions: {n_rules} ({used}/{budget} tokens, {100 * used // max(budget, 1)}%){warn}"
         col.clear()
         with col:
             if not facts:
                 ui.label("Nothing yet.").classes("spec italic")
             for f in reversed(facts):
                 with ui.row().classes("w-full items-center justify-between no-wrap"):
-                    ui.label(f"{f['text']}").classes("spec")
+                    ui.label(("Instruction: " if f["kind"] == "instruction" else "") + f["text"]).classes("spec")
                     with ui.row().classes("items-center no-wrap gap-1"):
                         ui.label(time.strftime("%d %b", time.localtime(f["ts"]))).classes("metric-label")
                         ui.button(icon="close", on_click=lambda f=f: remove(f)).props("flat round dense size=sm")

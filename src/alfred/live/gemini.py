@@ -29,8 +29,13 @@ from ..tools.workspace import TOOLS as WS_TOOLS
 from ..tools.workspace import call_tool
 
 WS_TOOL_NAMES = {name for name, *_ in WS_TOOLS}
-NOTED_RE = re.compile(r"\b(noted|i(?:'ll| will| shall) remember|made a note|i shall note|duly noted|"
-                      r"i(?:'ll| will| shall) keep (?:that|this) in mind)\b", re.IGNORECASE)
+NOTED_RE = re.compile(r"\b(noted|i(?:'ll| will| shall) (?:always )?remember|made a note|i shall note|duly noted|"
+                      r"i(?:'ve| have)? (?:successfully )?saved|i(?:'ll| will| shall) (?:not|never) forget|"
+                      r"i(?:'ll| will| shall) keep\b.{0,40}\bin mind)", re.IGNORECASE)
+# Yashwanth telling Alfred how to behave from now on (a standing instruction to save)
+INSTRUCTION_RE = re.compile(r"\b(from now on|you should(?:n't| not)?|don't ever|never (?:answer|reply|say|do|show|open)|"
+                            r"always (?:answer|reply|say|do|show|ask|call)|make sure you|remember (?:this|that|me))\b",
+                            re.IGNORECASE)
 from ..display.client import DISPLAY_PROMPT, DISPLAY_TOOL_NAMES, DISPLAY_TOOLS, call_display_tool  # noqa: E402
 from ..memory.facts import FACT_TOOL_NAMES, FACT_TOOLS  # noqa: E402
 from ..vision.control import MEDIA_PROMPT, MEDIA_TOOL_NAMES, MEDIA_TOOLS  # noqa: E402
@@ -66,7 +71,7 @@ SESSION_TOOLS = [
      {"on": ("BOOLEAN", "true = camera on, false = camera off")}, ["on"]),
     ("label_photo", "Note who/what is in a picture so it's found instantly next time.",
      {"name": ("STRING", "file name or path"), "note": ("STRING", "who/what is in it")}, ["name", "note"]),
-    ("name_person", "Save the name of a person in view (after an introduction).",
+    ("name_person", "Save the name of a person in view (an introduction, or 'this is me').",
      {"name": ("STRING", "their name"),
       "who": ("STRING", "e.g. 'unknown person 5'; empty = the unknown person in view")}, ["name"]),
 ]
@@ -519,7 +524,8 @@ class GeminiLive:
                 if reply:
                     self.out(f"alfred> {reply}{' (interrupted)' if sc.interrupted else ''}")
                     self.on_event("alfred", reply + (" (interrupted)" if sc.interrupted else ""))
-                if reply and NOTED_RE.search(reply) and not self._fact_saved and self.facts is not None:
+                if self.facts is not None and not self._fact_saved and (
+                        (reply and NOTED_RE.search(reply)) or (said and INSTRUCTION_RE.search(said))):
                     asyncio.ensure_future(self._make_it_stick(said, reply))
                 self._fact_saved = False
                 if reply:   # a turn that only ran a tool: its answer comes in the next turn
@@ -539,8 +545,9 @@ class GeminiLive:
             return
         self._silent_turn = True
         await self.session.send_client_content(turns=types.Content(role="user", parts=[types.Part(
-            text="[system note] You just said you'd remember that, but nothing was saved. Call "
-                 f"remember_fact now with the fact from: \"{said[-300:]}\". Do not speak.")]),
+            text=f"[system note] Nothing was saved from: \"{said[-300:]}\". If it is a fact or a standing "
+                 "instruction (how you should behave), call remember_fact now (kind instruction for the latter). "
+                 "If not, do nothing. Do not speak.")]),
             turn_complete=True)
 
     def _log_tool(self, name: str, args, result) -> None:
@@ -601,8 +608,11 @@ class GeminiLive:
         if self.facts is None:
             return "Facts memory isn't available."
         if name == "remember_fact":
-            self.facts.add(str(args.get("fact", "")), str(args.get("kind", "fact")) or "fact")
-            return f"Saved: {args.get('fact', '')}"
+            text, kind = str(args.get("fact", "")).strip(), str(args.get("kind", "fact")).strip().lower() or "fact"
+            if kind == "instruction":
+                return self.facts.add_instruction(text, self.cfg.get("general.user_name", "Yashwanth"))
+            self.facts.add(text, kind)
+            return f"Saved: {text}"
         n = self.facts.forget(str(args.get("contains", "")))
         return f"Forgot {n} fact(s)." if n else "No saved fact matched."
 

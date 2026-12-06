@@ -18,7 +18,8 @@ control a shared screen, change volume and brightness. Each action is logged as 
 
 How it works: mic audio (16 kHz PCM) and one frame per second go up a WebSocket; 24 kHz audio comes
 back. Alfred only speaks when spoken to: a reply more than 15 s after you last spoke, with no tool call in
-between (music or TV through the speakers), is not played; an answer after a slow tool call still plays. If it says it "noted" something without saving it, it is made to save it silently. Context-window compression and session resumption keep long sessions alive; dropped
+between (music or TV through the speakers), is not played; an answer after a slow tool call still plays. If it claims it noted or saved something without saving it, or you give it a standing instruction
+it didn't save, it is made to save it silently ([memory](memory.md)). Context-window compression and session resumption keep long sessions alive; dropped
 connections reconnect (gives up after 5 quick failures). On laptop speakers the mic is ignored while
 Alfred talks (`live.half_duplex`). A wake-word session closes after 30 s of quiet and saves a
 one-line summary of the conversation.

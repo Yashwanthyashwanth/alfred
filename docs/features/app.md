@@ -8,7 +8,7 @@ it on http://127.0.0.1:8765 instead).
 | Camera | Live preview, mirror, **Take photo**, **Record video**, camera-history stats |
 | Event diary | Timeline of recorded moments; a standalone watcher when Live is off |
 | What Alfred notices | Scene analysis on/off, face recognition on/off, people list (name, merge, forget) |
-| Facts & corrections | Facts Alfred must follow; memory index per embedding model (re-embed, delete) |
+| Facts & corrections | Facts and standing instructions Alfred must follow (with the instruction budget meter); memory index per embedding model (re-embed, delete) |
 | Screen handover | Share a window or the screen; let Alfred control mouse and keyboard |
 | Files & programs | Shared folders and permissions; approval pop-ups for edits and commands |
 | Laptop | CPU, RAM, GPU, VRAM, temperature, battery, Alfred and Ollama memory |

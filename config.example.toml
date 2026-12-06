@@ -53,6 +53,9 @@ use_gemini_embeddings = true
 gemini_embedding_model = "gemini-embedding-2"
 gemini_embedding_dim = 768
 top_k = 8
+# Standing instructions ("from now on...") are always in Live's prompt; Alfred warns at 75% of this
+# and refuses new ones past it, so they never crowd the model.
+instruction_budget_tokens = 1500
 
 [voice]
 # "always": answer everything you say. "wake": answer only when you say "Alfred".
