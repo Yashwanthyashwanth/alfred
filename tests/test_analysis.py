@@ -59,16 +59,25 @@ def _emb(seed):
     return v / np.linalg.norm(v)
 
 
+def _seen(p, emb, times=3):
+    """A stranger seen a few times in a row (one sighting creates nobody)."""
+    rng = np.random.default_rng(0)
+    out = None
+    for i in range(times):
+        out = p.identify(emb + rng.normal(scale=0.01, size=128).astype(np.float32), ts=1000.0 + i)
+    return out
+
+
 def test_people_unknown_then_named_merged_and_deleted(tmp_path):
     store = MemoryStore(tmp_path / "m.db", tmp_path)
     p = People(store, tmp_path)
     mom = _emb(1)
-    pid, name, _ = p.identify(mom)
+    pid, name, _ = _seen(p, mom)
     assert name is None and p.display(pid, name) == f"unknown person {pid}"
     pid2, _, s = p.identify(mom + np.random.default_rng(9).normal(scale=0.02, size=128).astype(np.float32))
     assert pid2 == pid and s > 0.9                                 # same face recognised
-    other, _, _ = p.identify(_emb(2))
-    assert other != pid                                            # a different face is someone new
+    other, _, _ = _seen(p, _emb(2))
+    assert other not in (None, pid)                                # a different face is someone new
     store.add_observation("person", f"unknown person {pid}", subject=f"person:{pid}")
     store.add_frame("history/x.avif", caption=f"seen: cup, unknown person {pid}")
     keep = p.rename(pid, "Mom")
@@ -78,5 +87,5 @@ def test_people_unknown_then_named_merged_and_deleted(tmp_path):
     merged = p.rename(other, "Mom")
     assert merged == keep and len(p.list()) == 1
     out = p.delete(keep)
-    assert out["faces"] >= 3 and out["memories"] == 1 and p.list() == []
+    assert out["faces"] >= 2 and out["memories"] == 1 and p.list() == []
     assert not any("Mom" in str(r) for r in _obs(store))

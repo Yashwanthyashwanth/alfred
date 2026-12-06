@@ -23,12 +23,16 @@ COLS = 6
 PICK_PROMPT = """You are helping {user} find a picture on their laptop. Request: "{query}".
 {facts}The contact sheet shows numbered thumbnails (number in the top-left corner). {user} is the \
 laptop's owner and appears in many of them. Reason from what you see (people, ages, poses, objects, \
-place). Return JSON: {{"best": [numbers, best first, at most 4], "confident": true/false, \
-"reason": "one short sentence"}}. confident=true only if one picture clearly matches."""
+place). Never decide who a private person is from looks alone: a personal name (friend, relative) only \
+matches a picture its facts or labels point to. If the request names such a person and nothing confirms \
+which picture, set unknown_person to that name. Return JSON: {{"best": [numbers, best first, at most 4], \
+"confident": true/false, "unknown_person": "" or name, "reason": "one short sentence"}}. \
+confident=true only if one picture clearly matches."""
 
 SCHEMA = {"type": "object", "properties": {
     "best": {"type": "array", "items": {"type": "integer"}},
     "confident": {"type": "boolean"},
+    "unknown_person": {"type": "string"},
     "reason": {"type": "string"}}, "required": ["best", "confident", "reason"]}
 
 
@@ -105,6 +109,11 @@ class Picker:
             self.usage.record("gemini", self.model, "image_pick", tokens_from_gemini(r.usage_metadata),
                               duration_ms=(time.perf_counter() - t0) * 1000, request=query,
                               response=json.dumps(out)[:500])
+        who = (out.get("unknown_person") or "").strip()
+        if who:   # e.g. "Chetan" with no face or label to go on: say so, don't show a lookalike
+            return {"chosen": [], "confident": False,
+                    "reason": f"I don't know what {who} looks like yet. Show me {who} on camera to introduce them, "
+                              "or tell me which picture it is"}
         best = [paths[i - 1] for i in out.get("best", []) if 1 <= i <= len(paths)]
         if not best:
             best = paths[:4]

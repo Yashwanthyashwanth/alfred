@@ -145,8 +145,8 @@ class AppState:
                 time.sleep(120)
         threading.Thread(target=loop, daemon=True, name="image-index").start()
 
-    def faces_in(self, jpg: bytes) -> list[tuple[int, str, bool]]:
-        """Faces in a Live frame (camera or shared screen) -> (person id, display name, named?)."""
+    def faces_in(self, jpg: bytes) -> list[tuple[int | None, str, bool]]:
+        """Faces in a Live frame (camera or shared screen) -> (person id or None, display name, named?)."""
         import cv2
         import numpy as np
         img = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR)

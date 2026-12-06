@@ -346,14 +346,22 @@ class GeminiLive:
             return
         now = time.time()
         notes = []
+        user = self.cfg.get("general.user_name", "sir")
         for pid, disp, named in seen:
-            first_time = pid not in self._in_view or now - self._in_view[pid] > 120
-            self._in_view[pid] = now
-            if first_time and pid not in self._told:
-                self._told.add(pid)
-                notes.append(f"{disp} is in view." if named else
-                             f"Someone you don't know ({disp}) is in view; when it fits, ask {self.cfg.get('general.user_name', 'sir')} "
-                             f"to introduce them, then call name_person.")
+            key = "?" if pid is None else pid
+            first_time = key not in self._in_view or now - self._in_view[key] > 120
+            self._in_view[key] = now
+            if not first_time or key in self._told:
+                continue
+            self._told.add(key)
+            if named:
+                notes.append(f"{disp} is in view (face recognised).")
+            elif pid is None:
+                notes.append("A face that isn't anyone you know is in view. If asked who: name a famous public figure "
+                             "only if you clearly recognise them (say how sure you are); otherwise say you don't know them.")
+            else:
+                notes.append(f"Someone you don't know ({disp}) is in view; when it fits, ask {user} who it is "
+                             f"(it may be {user}), then call name_person.")
         if notes:
             await self.note(" ".join(notes))
 
@@ -514,14 +522,15 @@ class GeminiLive:
                 if reply and NOTED_RE.search(reply) and not self._fact_saved and self.facts is not None:
                     asyncio.ensure_future(self._make_it_stick(said, reply))
                 self._fact_saved = False
-                self._tool_turn = False
+                if reply:   # a turn that only ran a tool: its answer comes in the next turn
+                    self._tool_turn = False
                 self._unprompted = False
                 self._flush_turn()
         return True
 
     def _prompted(self) -> bool:
         """Was Alfred spoken to (or did a tool/typed message start this turn)?"""
-        return bool(self._user_text) or self._tool_turn or time.time() - self._last_heard < 8
+        return bool(self._user_text) or self._tool_turn or time.time() - self._last_heard < 15
 
     async def _make_it_stick(self, said: str, reply: str) -> None:
         """Alfred said it noted/will remember something but saved nothing: have it save now."""
@@ -619,10 +628,12 @@ class GeminiLive:
         m = re.search(r"(\d+)", who or "")
         if m:
             pid = int(m.group(1))
-        else:   # the most recently seen unnamed person
+        else:   # the most recently seen unnamed person, or a face seen too briefly to have an entry yet
             unnamed = {p["id"] for p in people.list() if not p["name"]}
             recent = sorted((t, i) for i, t in self._in_view.items() if i in unnamed)
             pid = recent[-1][1] if recent else None
+            if pid is None and hasattr(people, "adopt_stranger"):
+                pid = people.adopt_stranger()
         if pid is None:
             return "I don't see anyone new to name."
         keep = people.rename(pid, name.strip())

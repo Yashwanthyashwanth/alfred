@@ -6,6 +6,7 @@ Newest first. Every user-visible change gets a line here in the same commit.
 
 | Change | Area |
 | --- | --- |
+| People recognition: confident only when a face clearly matches someone known, otherwise "I don't recognise them"; famous people named only when Gemini is sure; no junk "unknown person" entries; picture search won't guess a friend by looks; answers after a slow memory search no longer muted | Vision, Live |
 | Fixes from the 1:03 session: different picture on "show the other one", file numbers open the file, no replies to music/noise, "noted" claims actually saved, display window closable without screen sharing, every tool call logged (`tool_log`) | Live, display |
 | Dev process: `CLAUDE.md`, full docs set, CI (tests, lint, docs and config checks, secret scan), pre-commit, PR template, LF line endings | Process |
 | Daily consistent snapshot of `memory.db` (7 days, capped at 5 GB / 10% free disk) and `alfred backup` | Data safety |

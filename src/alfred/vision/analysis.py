@@ -32,7 +32,12 @@ TAGS = ["a person drinking", "a person eating", "a person talking on a phone",
         "a person sitting at a desk looking at the camera", "a person relaxing on a couch",
         "a person sleeping", "a person sitting and talking", "two or more people talking",
         "an empty room", "a dark room"]
-FACE_MATCH = 0.363      # SFace cosine threshold (OpenCV's recommended value)
+FACE_MATCH = 0.42       # SFace cosine to a person's nearest stored face: confidently them
+FACE_STRANGER = 0.30    # below this to everyone: a stranger; in between: unsure, no name given
+FACE_MARGIN = 0.05      # the best person must beat the runner-up by this much
+FACE_LEARN = 0.50       # only clear matches are added to a person's samples (no drift)
+FACE_DUPLICATE = 0.92   # a sample this close to a stored one adds nothing new
+STRANGER_SIGHTINGS = 3  # a stranger becomes "unknown person N" after this many sightings in 60 s
 TAG_MIN = 0.55          # CLIP softmax probability needed for a tag to count
 
 
@@ -42,6 +47,7 @@ class Look:
     tag: tuple[str, float] | None = None
     people: list[tuple[int, str]] = field(default_factory=list)      # (person_id, display name)
     face_crops: dict[int, np.ndarray] = field(default_factory=dict)
+    unrecognised: int = 0                                            # faces matched to nobody (yet)
 
 
 # ---- people ------------------------------------------------------------------------------
@@ -75,11 +81,15 @@ class People:
         with self.lock, self.conn:
             self.conn.executescript(PEOPLE_SCHEMA)
         self._cache: dict[int, np.ndarray] | None = None
+        self._pending: list[tuple[float, np.ndarray, object]] = []   # recent stranger sightings
 
-    def display(self, pid: int, name: str | None) -> str:
+    def display(self, pid: int | None, name: str | None) -> str:
+        if pid is None:
+            return "someone I don't recognise"
         return name or f"unknown person {pid}"
 
-    def _centroids(self) -> dict[int, np.ndarray]:
+    def _faces(self) -> dict[int, np.ndarray]:
+        """person id -> stored face samples (n x 128, L2-normalised)."""
         if self._cache is None:
             groups: dict[int, list[np.ndarray]] = {}
             with self.lock:
@@ -87,36 +97,70 @@ class People:
                     groups.setdefault(pid, []).append(np.frombuffer(blob, np.float32))
             self._cache = {}
             for pid, vs in groups.items():
-                c = np.mean(vs, axis=0)
-                self._cache[pid] = c / (np.linalg.norm(c) or 1)
+                m = np.stack(vs)
+                self._cache[pid] = m / np.maximum(np.linalg.norm(m, axis=1, keepdims=True), 1e-9)
         return self._cache
+
+    def scores(self, emb: np.ndarray) -> list[tuple[int, float]]:
+        """Each person's similarity to `emb` (nearest stored face), best first."""
+        emb = (emb / (np.linalg.norm(emb) or 1)).astype(np.float32)
+        return sorted(((pid, float((m @ emb).max())) for pid, m in self._faces().items()), key=lambda x: -x[1])
 
     def identify(self, emb: np.ndarray, crop: np.ndarray | None = None, ts: float | None = None,
                  learn: bool = True, create: bool = True) -> tuple[int | None, str | None, float]:
-        """Best-matching person, or a new unnamed one (unless create=False: id None)."""
+        """(person id, name, score). id None = not recognised: never a guess.
+
+        Confident only when the nearest stored face is close (FACE_MATCH) and clearly closer than
+        anyone else's. A face far from everyone, seen STRANGER_SIGHTINGS times within a minute,
+        becomes a new "unknown person N" (create=True); one-off blurry frames create nobody."""
         emb = (emb / (np.linalg.norm(emb) or 1)).astype(np.float32)
-        best, score = None, -1.0
-        for pid, c in self._centroids().items():
-            s = float(c @ emb)
-            if s > score:
-                best, score = pid, s
         now = ts or time.time()
-        if (best is None or score < FACE_MATCH) and not create:
-            return None, None, score
-        if best is None or score < FACE_MATCH:
+        ranked = self.scores(emb)
+        best, score = ranked[0] if ranked else (None, -1.0)
+        runner = ranked[1][1] if len(ranked) > 1 else -1.0
+        if best is not None and score >= FACE_MATCH and score - runner >= FACE_MARGIN:
+            if learn and score >= FACE_LEARN:
+                self._add_face(best, emb, crop, now)
             with self.lock, self.conn:
-                best = self.conn.execute("INSERT INTO person(created, last_seen) VALUES (?, ?)",
-                                         (now, now)).lastrowid
-            score = 1.0
-            self._add_face(best, emb, crop, now)
-        elif learn:
-            self._add_face(best, emb, crop, now)
+                self.conn.execute("UPDATE person SET last_seen = ? WHERE id = ?", (now, best))
+                name = self.conn.execute("SELECT name FROM person WHERE id = ?", (best,)).fetchone()[0]
+            return best, name, score
+        if create and score < FACE_STRANGER:
+            pid = self._stranger(emb, crop, now)
+            if pid is not None:
+                return pid, None, 1.0
+        return None, None, score
+
+    def _stranger(self, emb, crop, now: float) -> int | None:
+        """Remember a stranger sighting; make them a person once seen consistently."""
+        self._pending = [p for p in self._pending if now - p[0] < 60] + [(now, emb, crop)]
+        same = [p for p in self._pending if float(p[1] @ emb) >= FACE_MATCH]
+        if len(same) < STRANGER_SIGHTINGS:
+            return None
+        return self._create(same, now)
+
+    def _create(self, sightings, now: float) -> int:
         with self.lock, self.conn:
-            self.conn.execute("UPDATE person SET last_seen = ? WHERE id = ?", (now, best))
-            name = self.conn.execute("SELECT name FROM person WHERE id = ?", (best,)).fetchone()[0]
-        return best, name, score
+            pid = self.conn.execute("INSERT INTO person(created, last_seen) VALUES (?, ?)", (now, now)).lastrowid
+        for t, e, c in sightings:
+            self._add_face(pid, e, c, t)
+        ids = {id(s) for s in sightings}
+        self._pending = [p for p in self._pending if id(p) not in ids]
+        return pid
+
+    def adopt_stranger(self) -> int | None:
+        """The stranger seen most recently (even briefly) as a new person, so they can be named."""
+        now = time.time()
+        recent = [p for p in self._pending if now - p[0] < 120]
+        if not recent:
+            return None
+        last = recent[-1][1]
+        return self._create([p for p in recent if float(p[1] @ last) >= FACE_MATCH], now)
 
     def _add_face(self, pid: int, emb: np.ndarray, crop, ts: float) -> None:
+        stored = self._faces().get(pid)
+        if stored is not None and len(stored) and float((stored @ emb).max()) >= FACE_DUPLICATE:
+            return   # nearly identical to a sample we have: keep the set varied (angles, light)
         thumb = None
         if crop is not None:
             import cv2
@@ -127,9 +171,14 @@ class People:
         with self.lock, self.conn:
             self.conn.execute("INSERT INTO face(person_id, ts, embedding, thumb) VALUES (?,?,?,?)",
                               (pid, ts, emb.tobytes(), thumb))
-            old = self.conn.execute("SELECT id, thumb FROM face WHERE person_id = ? ORDER BY ts DESC "
-                                    "LIMIT -1 OFFSET ?", (pid, self.MAX_FACES)).fetchall()
-            for fid, th in old:
+            rows = self.conn.execute("SELECT id, thumb, embedding FROM face WHERE person_id = ?", (pid,)).fetchall()
+            if len(rows) > self.MAX_FACES:
+                # drop the most redundant sample (closest to the others), not the oldest
+                m = np.stack([np.frombuffer(r[2], np.float32) for r in rows])
+                m = m / np.maximum(np.linalg.norm(m, axis=1, keepdims=True), 1e-9)
+                sim = m @ m.T
+                np.fill_diagonal(sim, 0)
+                fid, th, _ = rows[int(sim.mean(axis=1).argmax())]
                 self.conn.execute("DELETE FROM face WHERE id = ?", (fid,))
                 if th:
                     (self.data_dir / th).unlink(missing_ok=True)
@@ -183,6 +232,13 @@ class People:
             d.rmdir()
         self._cache = None
         return {"faces": n_faces, "memories": n_obs}
+
+
+def blurry(crop: np.ndarray, min_sharpness: float = 50.0) -> bool:
+    """True for a face crop too blurred to recognise (variance of the Laplacian)."""
+    import cv2
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if crop.ndim == 3 else crop
+    return float(cv2.Laplacian(gray, cv2.CV_64F).var()) < min_sharpness
 
 
 # ---- models -------------------------------------------------------------------------------
@@ -318,6 +374,8 @@ class Models:
             if f[2] < 40 or f[3] < 40:      # too small to recognise reliably
                 continue
             crop = rec.alignCrop(frame, f)
+            if blurry(crop):                # motion blur gives embeddings that match nobody
+                continue
             out.append((rec.feature(crop).flatten().astype(np.float32), crop))
         return out
 
@@ -330,7 +388,7 @@ def _pretty_tag(tag: str) -> str:
 
 class SceneAnalyzer:
     def __init__(self, store, data_dir: Path, frame_source, models: Models | None = None,
-                 history=None, faces_enabled: bool = True, interval_s: float = 1.0,
+                 history=None, people: People | None = None, faces_enabled: bool = True, interval_s: float = 1.0,
                  gone_after: int = 5, refresh_s: float = 600.0, on_change=lambda text: None):
         self.store = store
         self.data_dir = Path(data_dir)
@@ -338,7 +396,7 @@ class SceneAnalyzer:
         self.models = models
         self.history = history
         self.faces_enabled = faces_enabled
-        self.people = People(store, data_dir)
+        self.people = people or People(store, data_dir)   # shared with Live and the image index
         self.interval_s = interval_s
         self.gone_after = gone_after
         self.refresh_s = refresh_s
@@ -374,7 +432,10 @@ class SceneAnalyzer:
         if self.faces_enabled and look.objects.get("person"):
             for emb, crop in m.faces(frame):
                 pid, pname, _ = self.people.identify(emb, crop)
-                look.people.append((pid, self.people.display(pid, pname)))
+                if pid is None:
+                    look.unrecognised += 1
+                else:
+                    look.people.append((pid, self.people.display(pid, pname)))
         return look
 
     def _keys(self, look: Look) -> dict[str, str]:
@@ -383,7 +444,9 @@ class SceneAnalyzer:
             keys[f"activity:{look.tag[0]}"] = _pretty_tag(look.tag[0])
         for pid, disp in look.people:
             keys[f"person:{pid}"] = disp
-        if look.objects.get("person") and not look.people:
+        if look.unrecognised:
+            keys["object:person"] = "someone I don't recognise"
+        elif look.objects.get("person") and not look.people:
             keys["object:person"] = "a person (face not visible)"
         return keys
 

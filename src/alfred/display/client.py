@@ -319,7 +319,7 @@ class DisplayClient:
         exclude = prev if time.time() - prev_t < 300 else set()
         out = self.picker.pick(query, folder, exclude=exclude)
         chosen = out["chosen"]
-        if not chosen and exclude:
+        if not chosen and exclude and not out["reason"].startswith("I don't know"):
             return (f"I've already shown every picture I found for {query!r}. If you know the file name, "
                     "I can open it with show_file.")
         if not chosen:

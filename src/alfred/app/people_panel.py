@@ -16,7 +16,7 @@ def ensure_analyzer(state):
         from ..vision.analysis import SceneAnalyzer
         state.analyzer = SceneAnalyzer(
             state.alfred.store, state.cfg.data_dir, state.camera.frame, state.models(),
-            history=state.history, faces_enabled=bool(state.cfg.get("analysis.faces", True)),
+            history=state.history, people=state.people, faces_enabled=bool(state.cfg.get("analysis.faces", True)),
             on_change=lambda text: state.scene_changes.append(text))
     return state.analyzer
 
