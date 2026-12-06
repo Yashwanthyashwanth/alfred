@@ -7,7 +7,7 @@ Newest first. Every user-visible change gets a line here in the same commit.
 | Change | Area |
 | --- | --- |
 | "Open interface": the hand-tracked 3D board (barehands) opens full screen, Alfred minimises, sees it and puts props and cards on it by voice; ring shows Alfred's state | Interface |
-| Screen recording by voice: "record the screen" / "stop the recording" saves an MP4 in the videos folder and says where | Camera, media |
+| Screen recording by voice: "record the screen" / "stop the recording" saves an MP4 in the videos folder and says where; it records your mic and the laptop's own sound (Alfred's voice, YouTube) unless you say "without sound" | Camera, media |
 | Sample props for the board (engine, rocket, hologram tower), generated into an empty props folder | Interface |
 | One camera switch: the Camera card's On switch is the only control (the separate "Let Alfred see" toggle is gone); "turn the camera on" by voice now really starts the webcam | App, Live |
 | Standing instructions: always followed, conflicts asked about, budget meter with a warning at 75%; Alfred decides itself what to save (no trigger phrases); relevant facts are sent per turn instead of the newest 20; false "I saved it" claims caught | Memory, Live |

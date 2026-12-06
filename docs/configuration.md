@@ -51,7 +51,8 @@ Every key in `config.example.toml` must appear in this file (CI checks it).
 | `history.change_threshold` | `0.06` | How different a settled scene must be to keep a frame |
 | `history.heartbeat_s` | `600` | Keep one frame this often when nothing changes |
 | `media.screen_fps` | `15` | Frames a second for screen recordings |
-| `media.screen_audio` | `false` | Also record the mic in screen recordings |
+| `media.screen_audio` | `true` | Sound in screen recordings: your mic, plus what the laptop plays |
+| `media.screen_system_audio` | `true` | Include what the laptop plays (Alfred's voice, YouTube); false = mic only |
 | `media.screen_max_minutes` | `60` | A screen recording stops by itself after this long |
 | `media.photos_dir` / `videos_dir` | `""` | Empty = Pictures\alfred-photos, Videos\alfred-video-recording |
 | `wake.enabled` | `true` | Listen for "Alfred" while the app runs |

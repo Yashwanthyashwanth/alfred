@@ -12,7 +12,8 @@ MEDIA_TOOLS = [
      "a photo or picture.", {"note": ("STRING", "what the photo is of, if known")}, []),
     ("start_recording", "Start recording a video from the webcam with sound.", {}, []),
     ("stop_recording", "Stop the video recording (camera or screen) and save it.", {}, []),
-    ("start_screen_recording", "Start recording the screen to a video file.", {}, []),
+    ("start_screen_recording", "Start recording the screen, with sound (your voice and what the laptop plays) unless sound is false.",
+     {"sound": ("BOOLEAN", "false for a silent recording")}, []),
 ]
 MEDIA_TOOL_NAMES = {n for n, *_ in MEDIA_TOOLS}
 MEDIA_PROMPT = ""
@@ -81,13 +82,15 @@ class MediaControl:
 
     # ---- the screen ----------------------------------------------------------------------------
 
-    def start_screen_recording(self) -> str:
+    def start_screen_recording(self, sound: bool | None = None) -> str:
         if self.screen_recorder and self.screen_recorder.recording:
             return f"Already recording the screen ({self.screen_recorder.seconds:.0f} s) to {self.screen_recorder.path}"
-        audio = bool(self.cfg.get("media.screen_audio", False))
+        audio = bool(self.cfg.get("media.screen_audio", True)) if sound is None else bool(sound)
+        system = audio and bool(self.cfg.get("media.screen_system_audio", True))
         self.screen_recorder = VideoRecorder(
             screen_frame_source(self.blocked), videos_dir(self.cfg), fps=float(self.cfg.get("media.screen_fps", 15)),
-            mic_device=self.cfg.get("voice.input_device") or None, with_audio=audio, prefix="alfred-screen")
+            mic_device=self.cfg.get("voice.input_device") or None, with_audio=audio, prefix="alfred-screen",
+            system_audio=system)
         path = self.screen_recorder.start()
         limit = float(self.cfg.get("media.screen_max_minutes", 60))
         self._screen_timer = threading.Timer(limit * 60, self._auto_stop_screen)
@@ -95,7 +98,11 @@ class MediaControl:
         self._screen_timer.start()
         self.store.add_observation("video", f"started screen recording {path}")
         self.on_action(f"screen recording started: {path}")
-        return (f"Recording the screen to {path}. It {'records your voice too' if audio else 'has no sound'} and stops by itself after "
+        cap = getattr(self.screen_recorder, "audio", None)
+        sound_note = f"with {cap.mode}" if cap is not None and (cap.has_mic or cap.has_system) else "without sound"
+        if audio and cap is not None and system and not cap.has_system:
+            sound_note += " (I couldn't capture the laptop's own sound)"
+        return (f"Recording the screen to {path}, {sound_note}. It stops by itself after "
                 f"{limit:.0f} minutes; say stop the recording to finish.")
 
     def _auto_stop_screen(self) -> None:
