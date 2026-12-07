@@ -35,3 +35,10 @@ with `--headless=new --use-fake-device-for-media-stream --use-fake-ui-for-media-
 throwaway profile, drive it over the DevTools websocket (`websockets.sync.client`), post cards with `/cmd`, read positions
 with `getBoundingClientRect`, click with `Input.dispatchMouseEvent`, and read `/state`. Stop only that Chrome and delete
 the folder afterwards. Don't use the app's Browser pane for the board page: it would ask for your real webcam.
+
+**Fresh-clone check after a push.** `ruff` skips anything `.gitignore` ignores, and so does `git add -A`, so a folder that
+is ignored by mistake passes every local check while GitHub never gets it (this happened to `src/alfred/interface/`: the
+rule `interface/` also matched it; ignore rules for downloaded folders must start with `/`, and a `.gitignore` pattern
+line can't carry a trailing comment). After adding a package or an ignore rule: `git add -n -A` to see what would be added,
+`ruff check --no-respect-gitignore src tests scripts`, and after pushing, clone the repository into a scratch folder, put
+its `src` first on `PYTHONPATH`, and run `pytest` there.
