@@ -17,5 +17,9 @@ Safety rules (code-enforced, tested): only shared folders (after resolving `..` 
 files and other secret stores (`.ssh`, keys, credentials) are never listed by content, read, written,
 searched, typed or passed to a command; their values are scrubbed from every tool result; child
 processes get no API-key environment variables. Windows showing a `.env` file, or titles in
-`screen.blocked_titles`, are refused, blacked out or blanked. Alfred's own photos, videos and history
+`screen.blocked_titles`, are refused, blacked out or blanked. Blacking out follows what is really on screen: the
+part of such a window that shows (found by hit-testing 16 px cells, with one cell of margin) is blacked out, and a protected
+window hidden behind other windows leaves the picture alone. (It used to black out the whole rectangle of any such window,
+even a hidden one, which put a black band over every screenshot and recording.) Tested with a real on-screen window: fully
+visible = 100% black, half covered = black only where it shows, closed = nothing. Alfred's own photos, videos and history
 are readable (not writable).

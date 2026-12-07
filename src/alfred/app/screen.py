@@ -80,6 +80,48 @@ def foreground_title() -> str:
     return win32gui.GetWindowText(win32gui.GetForegroundWindow())
 
 
+# ---- which part of a protected window is really on screen -----------------------------------------------------------
+# Blacking out a protected window by its whole rectangle painted a band over everything whenever such a window existed at
+# all, even completely hidden behind other windows (a ".env - Visual Studio Code" in the background blacked out 1,149 of
+# 1,200 rows of every screenshot and recording). Only the part that is actually showing needs hiding.
+
+CELL = 16                  # px; the blackout works in cells this size, with one cell of margin around the visible part
+
+
+def _root_owner_at(x: int, y: int) -> int:
+    """The top-level window (or the owner of a popup/menu) that is really visible at this screen point; 0 if none."""
+    import win32con
+    import win32gui
+    try:
+        h = win32gui.WindowFromPoint((int(x), int(y)))
+        return win32gui.GetAncestor(h, win32con.GA_ROOTOWNER) if h else 0
+    except Exception:
+        return 0
+
+
+def visible_cells(hwnd: int, rect: tuple[int, int, int, int], bounds: tuple[int, int, int, int], root_at=_root_owner_at,
+                  cell: int = CELL) -> set[tuple[int, int]]:
+    """Cells (screen x // cell, y // cell) where window `hwnd` is what you see, plus a margin of one cell. Empty when the window
+    is hidden. A quick look comes first (its border every 8 px, its inside every 48 px), so a hidden window costs little and a
+    thin visible strip along an edge is still found; only a window that shows up gets the full cell-by-cell look."""
+    l, t, r, b = rect
+    bl, bt, br, bb = bounds
+    l, t, r, b = max(l, bl), max(t, bt), min(r, br), min(b, bb)
+    if r - l < 2 or b - t < 2:
+        return set()
+    probes = [(x, y) for x in range(l, r, 8) for y in (t + 1, b - 2)] + [(x, y) for y in range(t, b, 8) for x in (l + 1, r - 2)]
+    probes += [(x, y) for x in range(l + 24, r, 48) for y in range(t + 24, b, 48)]
+    seen = {(x // cell, y // cell) for x, y in probes if root_at(x, y) == hwnd}
+    if not seen:
+        return set()
+    for cy in range(t // cell, (b - 1) // cell + 1):
+        for cx in range(l // cell, (r - 1) // cell + 1):
+            px, py = min(max(cx * cell + cell // 2, l), r - 1), min(max(cy * cell + cell // 2, t), b - 1)
+            if root_at(px, py) == hwnd:
+                seen.add((cx, cy))
+    return {(cx + dx, cy + dy) for cx, cy in seen for dx in (-1, 0, 1) for dy in (-1, 0, 1)}
+
+
 class ScreenShare:
     """`hwnd=None` shares the whole primary screen."""
 
@@ -92,6 +134,8 @@ class ScreenShare:
         self.title = title
         self._local = threading.local()
         self.label = ""                                        # shown instead of the window title (e.g. "board")
+        self.cache_s = 0.0          # a recording may reuse "which cells of a protected window show" for this long (screenshots never do)
+        self._cells: dict[int, tuple[float, tuple, tuple, set]] = {}
         self.region: tuple[int, int, int, int] | None = None  # last captured area, screen px
         self.hidden_reason: str | None = None
 
@@ -105,13 +149,32 @@ class ScreenShare:
         return self._local.sct
 
     def _black_out_env_windows(self, img: np.ndarray, left: int, top: int) -> None:
-        for w in list_windows(exclude_titles=()):
-            if self._blocked(w.title):
-                l, t, r, b = w.rect
-                x0, y0 = max(0, l - left), max(0, t - top)
-                x1, y1 = min(img.shape[1], r - left), min(img.shape[0], b - top)
-                if x1 > x0 and y1 > y0:
-                    img[y0:y1, x0:x1] = 0
+        """Black out the visible part of every protected window (.env, blocked titles). A protected window hidden behind
+        others costs nothing and leaves the picture alone."""
+        blocked = [w for w in list_windows(exclude_titles=()) if self._blocked(w.title)]
+        if not blocked:
+            return
+        bounds = (left, top, left + img.shape[1], top + img.shape[0])
+        now = time.time()
+        for w in blocked:
+            cached = self._cells.get(w.hwnd)
+            if cached and self.cache_s and now - cached[0] < self.cache_s and cached[1] == w.rect and cached[2] == bounds:
+                cells = cached[3]
+            else:
+                cells = visible_cells(w.hwnd, w.rect, bounds)
+                self._cells[w.hwnd] = (now, w.rect, bounds, cells)
+            for cy in sorted({c[1] for c in cells}):
+                xs = sorted(c[0] for c in cells if c[1] == cy)
+                start = prev = xs[0]
+                for cx in xs[1:] + [None]:                                   # one slice per run of neighbouring cells
+                    if cx is not None and cx == prev + 1:
+                        prev = cx
+                        continue
+                    x0, x1 = max(0, start * CELL - left), min(img.shape[1], (prev + 1) * CELL - left)
+                    y0, y1 = max(0, cy * CELL - top), min(img.shape[0], (cy + 1) * CELL - top)
+                    if x1 > x0 and y1 > y0:
+                        img[y0:y1, x0:x1] = 0
+                    start = prev = cx if cx is not None else 0
 
     def frame(self) -> np.ndarray | None:
         """BGR image of the shared area, with anything .env removed."""

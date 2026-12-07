@@ -6,6 +6,7 @@ Newest first. Every user-visible change gets a line here in the same commit.
 
 | Change | Area |
 | --- | --- |
+| Screenshots, screen recordings and screen sharing no longer get a black band when a `.env` (or blocked-title) window is open but hidden behind others; only the part of such a window that really shows is blacked out | Screen, camera |
 | Board: Alfred decides for itself. It can read what is on the board and which search options it remembers (the end of every board answer), bring earlier options back with previews without searching (`show_options`), remove ONE item (`board remove`) instead of clearing everything, and "none of these" keeps the results; forced steps became options; the prompt states principles | Interface |
 | Sketchfab models with old-style materials (a plain white Earth) are converted so their textures show, including earlier downloads | Interface |
 | Fixes from the logs: no more phantom camera on/off (30 unprompted pairs in two days); no Chrome warning bar; a photo while the board is open saves the board's view; `take_screenshot`; Gemini busy is retried, falls back to a second model and no longer blames Blender; Alfred asks before searching online; it no longer invents gestures | Live, interface |

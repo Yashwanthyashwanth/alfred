@@ -190,6 +190,7 @@ def screen_frame_source(blocked=lambda title: False, max_side: int = 1920):
 
     from ..app.screen import ScreenShare
     share = ScreenShare(None, extra_blocked=blocked)
+    share.cache_s = 0.25                                  # 15 frames a second: look at which windows show a few times a second
 
     def frame():
         img = share.frame()
