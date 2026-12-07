@@ -56,8 +56,12 @@ def main(argv: list[str]) -> None:
 
 
 def stand_upright_and_scale(mesh):
-    """About 1 m across, centred, standing on the ground (glTF is Y-up); inside-out meshes are flipped."""
+    """About 1 m across, centred, standing on the ground (glTF is Y-up); inside-out meshes are flipped and floating
+    fragments (bits of background the cut-out missed) are dropped, keeping the biggest piece."""
     import numpy as np
+    pieces = mesh.split(only_watertight=False)
+    if len(pieces) > 1:
+        mesh = max(pieces, key=lambda m: len(m.faces))
     if mesh.volume < 0:
         mesh.invert()
     mesh.apply_transform(UPRIGHT)
@@ -68,8 +72,8 @@ def stand_upright_and_scale(mesh):
     return mesh
 
 
-# TripoSR's output orientation -> glTF Y-up. Set from a real run on a tall object (see the tests/docs).
-UPRIGHT = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+# TripoSR's output is Z-up; glTF is Y-up: (x, y, z) -> (x, z, -y), a quarter turn about the X axis.
+UPRIGHT = [[1, 0, 0, 0], [0, 0, 1, 0], [0, -1, 0, 0], [0, 0, 0, 1]]
 
 
 if __name__ == "__main__":

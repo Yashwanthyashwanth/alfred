@@ -41,9 +41,10 @@ BRANDING = [
     ("BAREHANDS NEEDS ITS SERVER", "THE BOARD NEEDS ITS SERVER"),
 ]
 OPTIONS_JS = r"""
-// ---- Alfred: option cards (search results). Laid out in a clean column, picked by pinch-tap or mouse click, and a
-// "None of these" card. Cards are titled "1. Name" ... and "None of these"; the choice goes to Alfred in the /state
-// heartbeat as `picked`, and Alfred removes the other cards (they also recede here at once).
+// ---- Alfred: option cards (search results). Laid out in a clean column that always fits the screen, with a preview
+// image where the source gave one, picked by pinch-tap or mouse click, plus a "None of these" card. Cards are titled
+// "1. Name" ... and "None of these"; the choice goes to Alfred in the /state heartbeat as `picked`, and Alfred removes
+// the cards (the others also recede here at once). A body may start with {{img:/media/...}} = the preview image.
 (function alfredOptions() {
   const css = document.createElement("style");
   css.textContent = ".card.picked{border-color:#ffe08a!important;box-shadow:0 0 44px rgba(255,224,138,.6)!important}" +
@@ -54,33 +55,42 @@ OPTIONS_JS = r"""
     const m = /^(\d{1,2})\. /.exec(t);
     return m ? +m[1] : (/^None of these/.test(t) ? 0 : -1);
   };
-  const opts = () => items.filter(i => i.type === "card" && i.el.isConnected && !(i.anim && i.anim.k === "out") && numOf(i) >= 0);
-  let laid = "";
+  const leaving = (i) => i.anim && (i.anim.k === "out" || i.anim.k === "yank");
+  const opts = () => items.filter(i => i.type === "card" && i.el.isConnected && !leaving(i) && numOf(i) >= 0);
+  function decorate(r) {                                                   // the preview image, once per card
+    if (r.alfredDec) return;
+    r.alfredDec = true;
+    const p = r.el.querySelector("p");
+    const m = p && /\{\{img:(\S+?)\}\}\s*/.exec(p.textContent || "");
+    if (!m) return;
+    p.textContent = p.textContent.replace(m[0], "");
+    const img = document.createElement("img");
+    img.src = m[1]; img.width = 128; img.height = 96; img.alt = "";
+    img.style.cssText = "float:left;width:128px;height:96px;object-fit:cover;border-radius:10px;margin:2px 16px 4px 0;" +
+                        "border:1px solid rgba(140,240,225,.4)";
+    r.el.insertBefore(img, r.el.firstChild);
+    r.el.style.display = "flow-root";
+  }
   setInterval(() => {
     const rs = opts().sort((a, b) => (numOf(a) || 99) - (numOf(b) || 99));
-    const key = rs.map(r => r.id).join(",");
-    if (!rs.length || key === laid) return;
-    laid = key;
+    if (!rs.some(r => !r.alfredLaid)) return;                              // nothing new to place: never disturb the others
+    rs.forEach(decorate);
     const W = innerWidth, H = innerHeight, gap = 14;
+    const hs = rs.map(r => r.el.offsetHeight || 120);
     const cw = Math.max(480, ...rs.map(r => r.el.offsetWidth || 0));
-    const hs = rs.map(r => (r.el.offsetHeight || 120));
-    const column = (h) => h.reduce((s, v) => s + v + gap, -gap);
-    const two = column(hs) > H * 0.84 && W > 1500;                       // a second column only when it can fit
-    const per = two ? Math.ceil(rs.length / 2) : rs.length;
-    const x2 = W - cw / 2 - 40, xs = two ? [x2 - cw - 20, x2] : [x2];
-    xs.forEach((x, c) => {
-      const part = rs.slice(c * per, (c + 1) * per), ph = part.map(r => r.el.offsetHeight || 120);
-      let y = Math.max(20, (H - column(ph)) / 2);
-      part.forEach((r, i) => {
-        r.x = x; r.y = y + ph[i] / 2; y += ph[i] + gap;
-        r.el.classList.add("alfred-option");
-        r.anim = { k: "in", t: 0 }; r.el.style.opacity = "0.05";
-      });
+    const total = hs.reduce((s, h) => s + h + gap, -gap);
+    const k = Math.min(1, (H * 0.9) / total);                              // shrink the column to fit the screen, never overlap
+    const x = W - (cw * k) / 2 - 40;
+    let y = Math.max(16, (H - total * k) / 2);
+    rs.forEach((r, i) => {
+      r.scale = k; r.x = x; r.y = y + (hs[i] * k) / 2; y += (hs[i] + gap) * k;
+      r.el.classList.add("alfred-option");
+      if (!r.alfredLaid) { r.alfredLaid = true; r.anim = { k: "in", t: 0 }; r.el.style.opacity = "0.05"; }
     });
   }, 250);
   window.__alfredTap = function (c) {                                      // quick pinch-tap or mouse click on a card
     const n = numOf(c);
-    if (n < 0 || (window.__alfredPick && window.__alfredPick.done !== true && Date.now() - window.__alfredPick.id < 800)) return;
+    if (n < 0 || leaving(c) || (window.__alfredPick && Date.now() - window.__alfredPick.id < 800)) return;
     window.__alfredPick = { n, title: c.def.title, id: Date.now() };
     opts().forEach(o => {
       if (o === c && n > 0) {
@@ -100,6 +110,9 @@ OPTIONS_JS = r"""
 # Exact upstream text -> the same text plus Alfred's hooks. Anything not found is skipped (picking by voice still works).
 FEATURES = [
     ("  const st = {\n    cursors:", "  const st = {\n    picked: window.__alfredPick || null,\n    cursors:"),
+    # a command naming an option card that is already gone must not fall back to "the last item" (that was your prop)
+    ("    if (f) return f;\n  }\n  return items.find(i => i.grabbedBy.length)",
+     "    if (f) return f;\n    if (/^(\\d{1,2}\\. |None of these)/.test(title)) return null;\n  }\n  return items.find(i => i.grabbedBy.length)"),
     ("      if (tMs < 300 && tTrav < 26) openPanel(c);\n    }\n",
      "      if (tMs < 300 && tTrav < 26) openPanel(c);\n    }\n"
      "    if (c.type === \"card\" && !c.def.file && !pullFresh && window.__alfredTap) {      // Alfred: option cards\n"
@@ -108,6 +121,7 @@ FEATURES = [
      "      if (aMs < 300 && aTrav < 26) window.__alfredTap(c);\n    }\n"),
     ("}\n</script>\n</body>", "}\n" + OPTIONS_JS + "</script>\n</body>"),
 ]
+
 MODIFIED_NOTICE = ("<!-- Modified by Alfred: the visible product name and credit line on the loading screen are replaced; "
                    "everything else is the original stage.html. barehands, Copyright (C) 2026 Jared Rhodenizer, "
                    "AGPL-3.0-or-later (see the header above and LICENSE). Source: " + REPO_URL + " -->")
@@ -141,9 +155,8 @@ INTERFACE_TOOLS = [
       "name": ("STRING", "prop file name, for show"),
       "title": ("STRING", "card title"), "text": ("STRING", "card text")}, ["action"]),
 ]
-# Photo to 3D (TripoSR) is built and unit-tested but stays off until it has had a real run on the GPU, which needs its
-# 1.6 GB weights; flip this on after that run.
-PHOTO_TO_MODEL = False
+# Photo to 3D (TripoSR): on since it has had real runs on the RTX 5050 (clean cut-outs and a photo with a background).
+PHOTO_TO_MODEL = True
 PHOTO_TOOL = ("photo_to_model", "Turn a picture into a 3D model on the GPU (a picture name, or camera for a snapshot now).",
               {"picture": ("STRING", "picture file name, or camera"), "name": ("STRING", "short name, optional")}, ["picture"])
 if PHOTO_TO_MODEL:
@@ -165,6 +178,7 @@ def _squash(s: str) -> str:
 
 
 NONE_TITLE = "None of these"
+OPTIONS_DIR = ".options"                    # preview pictures of the current options; the dot keeps it out of the props list
 
 
 class Board:
@@ -429,8 +443,10 @@ class Board:
         out = self.online.search(query)
         if self.is_open and self.online.results:
             try:
+                thumbs = self.online.fetch_thumbs(self.props_dir / OPTIONS_DIR)
                 for r in self.online.results:
-                    self._post({"a": "add_card", "title": f"{r.n}. {r.title}", "body": r.line().split(" - ", 1)[1]})
+                    pic = f"{{{{img:/media/{OPTIONS_DIR}/{thumbs[r.n]}}}}} " if r.n in thumbs else ""
+                    self._post({"a": "add_card", "title": f"{r.n}. {r.title}", "body": pic + r.line().split(" - ", 1)[1]})
                 self._post({"a": "add_card", "title": NONE_TITLE, "body": "Tap this, or say \"none\", to dismiss the options"})
             except httpx.HTTPError:
                 pass
@@ -455,8 +471,15 @@ class Board:
         """Send the option cards away (the board's own 'ripped away' animation); harmless if they are already gone."""
         if not self.is_open:
             return
-        titles = [f"{r.n}. {r.title}" for r in self.online.results] + [NONE_TITLE]
-        for t in titles:
+        # only cards that are really there: the board treats a title it cannot find as "the last item" and would
+        # rip away your prop (or the ring) instead
+        try:
+            present = {i.get("title") for i in httpx.get(f"{self.url}/state", timeout=2).json().get("items", []) if i.get("type") == "card"}
+        except (httpx.HTTPError, ValueError, AttributeError):
+            return
+        for t in [f"{r.n}. {r.title}" for r in self.online.results] + [NONE_TITLE]:
+            if t not in present:
+                continue
             try:
                 self._post({"a": "yank", "title": t})
             except httpx.HTTPError:

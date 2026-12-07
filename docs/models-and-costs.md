@@ -14,7 +14,7 @@ tier ($0 billed; free-tier data may be used to improve Google's products). The U
 | Objects | YOLO-World `yolov8s-worldv2` | GPU | — | free | — |
 | Activity tags, picture index | CLIP ViT-B/32 | GPU | — | free | — |
 | Faces | OpenCV YuNet + SFace | CPU | — | free | — |
-| Photo to 3D model (built, off until tested) | TripoSR + `rembg` silueta | GPU (about 6 GB), own process | - | free | - |
+| Photo to 3D model | TripoSR + `rembg` silueta | GPU (2.5 GB peak, about 15 s), own process | - | free | - |
 | Wake word | faster-whisper `tiny` | CPU | — | free | — |
 | Local speech to text | faster-whisper `large-v3-turbo`, `BuzzASR/kannada` | GPU | — | free | CPU |
 | Local voice | Kokoro, Indic Parler-TTS | CPU / GPU | — | free | — |

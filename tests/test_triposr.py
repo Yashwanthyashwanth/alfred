@@ -16,8 +16,9 @@ from alfred.interface.triposr_gen import PhotoTo3D, slug
 def installed(root: Path) -> None:
     (root / "triposr" / "tsr").mkdir(parents=True)
     (root / "triposr-weights").mkdir(parents=True)
-    (root / "triposr-weights" / "config.yaml").write_text("x" * 2000, encoding="utf-8")
+    (root / "triposr-weights" / "config.yaml").write_text("model: {}\n", encoding="utf-8")        # tiny, like the real one
     (root / "triposr-weights" / "model.ckpt").write_bytes(b"0" * 2000)
+    triposr_gen.MIN_CKPT_BYTES = 1000                                                          # the real checkpoint is 1.6 GB
 
 
 def runner(ok=True, faces=250_000):
@@ -137,8 +138,8 @@ def test_the_board_shows_the_new_model_and_the_tool_is_declared(tmp_path, monkey
     b.is_open = True
     assert "Showing generated/mug-2/mug-2.glb" in b.photo_to_model("mug", "mug") or cmds
     from alfred.interface import board as board_mod
-    declared = "photo_to_model" in {t[0] for t in board_mod.INTERFACE_TOOLS}
-    assert declared == board_mod.PHOTO_TO_MODEL                                      # the tool is on only once it has had a real run
+    assert board_mod.PHOTO_TO_MODEL and "photo_to_model" in {t[0] for t in board_mod.INTERFACE_TOOLS}
+    assert "photo_to_model" in board_mod.INTERFACE_PROMPT                            # Alfred is told it exists
 
 
 def test_the_mesh_is_stood_upright_flipped_if_inside_out_and_scaled_to_one_metre():
@@ -160,3 +161,42 @@ def test_a_real_run_namespace_is_used_for_the_process_command(tmp_path, monkeypa
     ok, info = gen._process(tmp_path / "a.jpg", tmp_path / "o.glb", tmp_path / "r.json")
     assert not ok and "without a result" in info["error"]                                  # nothing wrote result.json
     assert seen[0][1:3] == ["-m", "alfred.interface.triposr_run"] and (tmp_path / "interface" / "shims" / "torchmcubes.py").is_file()
+
+
+def test_ready_needs_the_whole_checkpoint_not_a_partial_download(tmp_path, monkeypatch):
+    monkeypatch.setattr(triposr_gen, "MIN_CKPT_BYTES", 1_000_000_000)
+    root = tmp_path / "interface"
+    (root / "triposr" / "tsr").mkdir(parents=True)
+    (root / "triposr-weights").mkdir()
+    gen = PhotoTo3D(root, tmp_path / "props")
+    (root / "triposr-weights" / "config.yaml").write_text("model: {}\n", encoding="utf-8")
+    assert not gen.ready()                                                                     # no checkpoint yet
+    (root / "triposr-weights" / "model.ckpt").write_bytes(b"0" * 5000)
+    assert not gen.ready()                                                                     # a download that stopped half way
+    monkeypatch.setattr(triposr_gen, "MIN_CKPT_BYTES", 1000)
+    assert gen.ready()
+
+
+def test_the_marching_cubes_stand_in_returns_axes_the_way_torchmcubes_does():
+    """TripoSR reverses torchmcubes' (z, y, x) itself, so the stand-in must hand over (z, y, x): a blob at index (12, 4, 8)
+    must come back near (8, 4, 12), or every model is mirrored (this was a real bug)."""
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("skimage")
+    scope: dict = {}
+    exec(triposr_gen.SHIM, scope)
+    ii, jj, kk = torch.meshgrid(torch.arange(24.0), torch.arange(24.0), torch.arange(24.0), indexing="ij")
+    vol = 1.0 - torch.sqrt((ii - 12) ** 2 + (jj - 4) ** 2 + (kk - 8) ** 2) / 3.0
+    verts, faces = scope["marching_cubes"](vol, 0.0)
+    centre = verts.mean(0)
+    assert [round(float(v)) for v in centre] == [8, 4, 12] and faces.dtype == torch.int64
+
+
+def test_floating_background_fragments_are_dropped():
+    trimesh = pytest.importorskip("trimesh")
+    pytest.importorskip("scipy")
+    from alfred.interface.triposr_run import stand_upright_and_scale
+    big = trimesh.creation.box(extents=(2.0, 3.0, 2.0))
+    speck = trimesh.creation.box(extents=(0.3, 0.3, 0.3))
+    speck.apply_translation([6, 6, 6])
+    out = stand_upright_and_scale(trimesh.util.concatenate([big, speck]))
+    assert len(out.faces) == 12 and abs(float(max(out.bounds[1] - out.bounds[0])) - 1.0) < 1e-6       # only the big box is left

@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import time
 import zipfile
 from dataclasses import dataclass, field
@@ -39,6 +40,7 @@ class Result:
     size_mb: float
     page: str                       # the model's web page, for credit
     meta: dict = field(default_factory=dict)
+    thumb: str = ""                 # a small preview picture (https URL), when the site gives one
 
     def line(self) -> str:
         size = (f", {self.size_mb:.0f} MB" if self.size_mb >= 1 else ", under 1 MB") if self.size_mb else ""
@@ -47,6 +49,14 @@ class Result:
 
 def slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:40] or "model"
+
+
+def _pick_thumb(model: dict) -> str:
+    """The smallest Sketchfab thumbnail that is at least 200 px wide (else the largest)."""
+    images = sorted(((model.get("thumbnails") or {}).get("images") or []), key=lambda i: i.get("width", 0))
+    big = [i for i in images if i.get("width", 0) >= 200]
+    pick = big[0] if big else (images[-1] if images else {})
+    return pick.get("url", "")
 
 
 def _words(query: str) -> list[str]:
@@ -92,7 +102,8 @@ class OnlineModels:
                 scored.append((score, a.get("download_count", 0), aid, a))
         scored.sort(key=lambda s: (-s[0], -s[1]))
         return [Result(0, "polyhaven", aid, a.get("name", aid), ", ".join(a.get("authors", {})) or "Poly Haven", "CC0 (public domain)",
-                       int(a.get("polycount", 0)), 0.0, f"https://polyhaven.com/a/{aid}") for _, _, aid, a in scored[:limit]]
+                       int(a.get("polycount", 0)), 0.0, f"https://polyhaven.com/a/{aid}", thumb=a.get("thumbnail_url", ""))
+                for _, _, aid, a in scored[:limit]]
 
     def _search_sketchfab(self, query: str, limit: int) -> list[Result]:
         r = self.http.get(f"{SKETCHFAB}/search", params={"type": "models", "q": query, "downloadable": "true", "count": limit * 3,
@@ -106,7 +117,7 @@ class OnlineModels:
                 continue
             out.append(Result(0, "sketchfab", m["uid"], m.get("name", "model"), (m.get("user") or {}).get("displayName") or "unknown",
                               (m.get("license") or {}).get("label", "licence unknown"), int(m.get("faceCount") or 0), mb,
-                              m.get("viewerUrl", f"https://sketchfab.com/3d-models/{m['uid']}")))
+                              m.get("viewerUrl", f"https://sketchfab.com/3d-models/{m['uid']}"), thumb=_pick_thumb(m)))
             if len(out) >= limit:
                 break
         return out
@@ -138,6 +149,27 @@ class OnlineModels:
         if any(r.source == "sketchfab" for r in self.results) and not self.token():
             out += f"\n(Sketchfab downloads need your free API token as {TOKEN_ENV} in Alfred's .env file; Poly Haven works without one.)"
         return out + "\nTell me which number to download."
+
+    def fetch_thumbs(self, folder: Path) -> dict[int, str]:
+        """Save each result's preview picture into `folder` (emptied first). Returns {result number: file name}; a picture that
+        cannot be fetched, is too big or is not an image is simply left out."""
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir(parents=True, exist_ok=True)
+        stamp, out = int(time.time()), {}
+        for r in self.results:
+            if not r.thumb.startswith("https://"):
+                continue
+            try:
+                resp = self.http.get(r.thumb)
+            except httpx.HTTPError:
+                continue
+            kind = resp.headers.get("content-type", "")
+            if resp.status_code != 200 or not kind.startswith("image/") or len(resp.content) > 400_000:
+                continue
+            name = f"{stamp}-{r.n}" + (".png" if "png" in kind else ".webp" if "webp" in kind else ".jpg")
+            (folder / name).write_bytes(resp.content)
+            out[r.n] = name
+        return out
 
     # ---- download -------------------------------------------------------------------------------------
 

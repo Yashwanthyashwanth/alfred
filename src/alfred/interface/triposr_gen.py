@@ -3,7 +3,8 @@
 One picture in (a file you name, or a snapshot from the camera), one `.glb` out in `<props>/generated/<name>/`. It runs
 in its own process (`triposr_run.py`) so the GPU memory comes back when it is done, and Alfred's face and object
 tracking is paused meanwhile. Quality: a good-looking single object with vertex colours (a mug, a toy, a shoe); it is
-one solid mesh, so it cannot be pulled apart with "explode" (the Blender models can). Needs ~6 GB of GPU memory.
+one solid mesh, so it cannot be pulled apart with "explode" (the Blender models can). Measured on the RTX 5050: peak
+2.5 GB of GPU memory, about 15 s once the model is loaded (10 s to load).
 
 TripoSR's code (small) and weights (1.6 GB) are downloaded once into `interface\\` (git-ignored) and never copied into
 Alfred's own code. Its `torchmcubes` needs a compiler on Windows, so a stand-in built on scikit-image is used.
@@ -25,6 +26,7 @@ REF = "107cefd"
 WEIGHTS_REPO = "stabilityai/TripoSR"
 WEIGHT_FILES = ("config.yaml", "model.ckpt")
 TIMEOUT_S = 600
+MIN_CKPT_BYTES = 1_000_000_000
 
 SHIM = '''"""Stand-in for torchmcubes (no Windows wheel): the same function on top of scikit-image."""
 import numpy as np
@@ -34,7 +36,9 @@ from skimage import measure
 
 def marching_cubes(vol, thresh):
     verts, faces, _normals, _values = measure.marching_cubes(vol.detach().cpu().numpy(), level=float(thresh))
-    return torch.from_numpy(np.ascontiguousarray(verts)).float(), torch.from_numpy(faces.astype(np.int64))
+    # torchmcubes returns the axes as (z, y, x) and TripoSR flips them to (x, y, z) itself; scikit-image gives (x, y, z)
+    # already, so hand it over reversed (without this every model came out mirrored, with x and z swapped)
+    return torch.from_numpy(np.ascontiguousarray(verts[:, ::-1])).float(), torch.from_numpy(faces.astype(np.int64))
 '''
 
 
@@ -60,8 +64,11 @@ class PhotoTo3D:
     # ---- one-time setup ---------------------------------------------------------------------------------
 
     def ready(self) -> bool:
-        return (self.code / "tsr").is_dir() and all((self.weights / f).is_file() and (self.weights / f).stat().st_size > 1000
-                                                     for f in WEIGHT_FILES)
+        def size(name: str) -> int:
+            p = self.weights / name
+            return p.stat().st_size if p.is_file() else 0
+        # the config is a few hundred bytes; the checkpoint is 1.6 GB (a half-finished download is much smaller)
+        return (self.code / "tsr").is_dir() and size("config.yaml") > 0 and size("model.ckpt") > MIN_CKPT_BYTES
 
     def setup(self) -> None:
         """Download TripoSR's code and weights (about 1.6 GB, once)."""
@@ -161,7 +168,8 @@ class PhotoTo3D:
         rel = final.relative_to(self.props_dir).as_posix()
         meta = {"title": title, "author": "Alfred", "license": "made for you; TripoSR (MIT) did the 3D step", "source": "triposr",
                 "input": "input" + next(p.suffix for p in folder.iterdir() if p.name.startswith("input")), "file": rel,
-                "made": time.strftime("%Y-%m-%d"), "faces": info.get("faces"), "seconds": info.get("total_s")}
+                "made": time.strftime("%Y-%m-%d"), "faces": info.get("faces"), "seconds": info.get("total_s"),
+                "peak_vram_gb": info.get("peak_vram_gb")}
         (folder / "credit.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
         with (self.props_dir / "CREDITS.md").open("a", encoding="utf-8") as fh:
             fh.write(f"- {title}: made by Alfred from a picture with TripoSR (MIT), {meta['made']}, {rel}\n")

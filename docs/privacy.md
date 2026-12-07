@@ -12,8 +12,8 @@ how to stop each.
 | Camera frames for the standalone diary judge | Google (Flash-Lite) | Only if that watcher runs with the Gemini judge | Choose the Qwen3-VL judge |
 | Typed chat with the Gemini brain | Google | When you type with that brain selected | Pick `ollama` in Models |
 | The description of a model you ask Alfred to make ("a wooden stool"), and nothing else (the script runs here) | Google (Flash-Lite) | When you say "make me a ..." | Don't ask for one |
-| What you ask for when searching for a model ("ferrari"), and the model files you pick | Sketchfab, Poly Haven | Only after you say yes to "look online" | Say no; no token = no Sketchfab downloads |
-| Photo-to-3D setup, one time: TripoSR code (GitHub), its 1.6 GB weights (Hugging Face) and a 43 MB cut-out model; your pictures are not uploaded | GitHub, Hugging Face (download only) | First photo-to-3D, once | Don't use it (currently switched off) |
+| What you ask for when searching for a model ("ferrari"), the preview pictures and the model files you pick (your browser also loads the preview pictures from the same sites) | Sketchfab, Poly Haven | Only after you say yes to "look online" | Say no; no token = no Sketchfab downloads |
+| Photo-to-3D setup, one time: TripoSR code (GitHub), its 1.6 GB weights (Hugging Face) and a 43 MB cut-out model; your pictures are not uploaded | GitHub, Hugging Face (download only) | First photo-to-3D, once | Don't use it |
 | Board code, one time (`git clone` of barehands) | GitHub | First `open interface` | Don't open the interface |
 | Hand-tracking and 3D code (MediaPipe, three.js) | Public CDNs (Google, jsDelivr/unpkg) download only; your video is not uploaded | Each time the board page loads | Don't open the interface |
 | Frames of the shared board window (1/s) | Google (Gemini Live) | While the board is open and Live runs | Close the board, or stop Live |
