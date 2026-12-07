@@ -272,14 +272,15 @@ def test_clearing_never_sends_a_command_for_a_card_that_is_not_on_the_board(tmp_
     assert sent == []                                                   # board not answering: do nothing rather than guess
 
 
-def test_none_of_these_by_voice_dismisses_everything(tmp_path, fake, monkeypatch):
+def test_none_of_these_by_voice_hides_the_options_but_remembers_them(tmp_path, fake, monkeypatch):
     b = _board(tmp_path, fake)
     sent = page(monkeypatch, b)
     b.is_open = True
     b.search_models("barrel", agreed=True)
     n = len(sent)
-    assert b.download_model(0) == "Dismissed the options; nothing was downloaded."
-    assert [c["a"] for c in sent[n:]] == ["yank", "yank", "yank"] and b.online.results == []
+    assert b.download_model(0).startswith("Hid the options; nothing was downloaded.")
+    assert [c["a"] for c in sent[n:]] == ["yank", "yank", "yank"]
+    assert len(b.online.results) == 2                                     # still remembered: "show them again" works
 
 
 def test_a_card_picked_on_the_board_is_downloaded_and_live_is_told(tmp_path, fake, monkeypatch):
@@ -295,7 +296,7 @@ def test_a_card_picked_on_the_board_is_downloaded_and_live_is_told(tmp_path, fak
     assert (tmp_path / "props" / "downloads" / "polyhaven" / "Barrel_01" / "Barrel_01.gltf").is_file()
     assert any(c["a"] == "yank" and c["title"] == "1. Barrel_01" for c in sent)
     b._on_pick(0)
-    assert "none of the options" in notices[-1] and b.online.results == []
+    assert "none of the options" in notices[-1] and len(b.online.results) == 2          # remembered, so they can be shown again
 
 
 def test_the_page_script_keeps_leaving_cards_leaving_and_never_falls_back_to_another_item():

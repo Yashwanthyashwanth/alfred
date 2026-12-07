@@ -6,6 +6,8 @@ Newest first. Every user-visible change gets a line here in the same commit.
 
 | Change | Area |
 | --- | --- |
+| Board: Alfred decides for itself. It can read what is on the board and which search options it remembers (the end of every board answer), bring earlier options back with previews without searching (`show_options`), remove ONE item (`board remove`) instead of clearing everything, and "none of these" keeps the results; forced steps became options; the prompt states principles | Interface |
+| Sketchfab models with old-style materials (a plain white Earth) are converted so their textures show, including earlier downloads | Interface |
 | Fixes from the logs: no more phantom camera on/off (30 unprompted pairs in two days); no Chrome warning bar; a photo while the board is open saves the board's view; `take_screenshot`; Gemini busy is retried, falls back to a second model and no longer blames Blender; Alfred asks before searching online; it no longer invents gestures | Live, interface |
 | Board option cards: laid out in a clean column, pick by pinch-tap, mouse click or number, "None of these" dismisses | Interface |
 | Photo to 3D with TripoSR: "make a 3D model from this picture" on your GPU (about 15 s, 2.5 GB); tried on a barrel, a vase and a photo with a background | Interface |

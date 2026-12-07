@@ -51,6 +51,63 @@ def slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:40] or "model"
 
 
+SPEC_GLOSS = "KHR_materials_pbrSpecularGlossiness"
+
+
+def modernise_materials(path: Path) -> bool:
+    """Rewrite old specular-glossiness materials as plain metallic-roughness ones. The board's three.js (r160) no longer reads
+    that extension, so such a model (a Sketchfab Earth, say) showed up as a plain white ball even though its texture is in the
+    file. diffuse -> base colour, roughness = 1 - glossiness, metallic 0 (the specular part is dropped). Works on .glb and
+    .gltf, touches only the JSON part, and leaves a file that doesn't use it alone. True when the file was changed."""
+    import json
+    import struct
+    try:
+        if path.suffix.lower() == ".gltf":
+            raw = path.read_text(encoding="utf-8")
+            if SPEC_GLOSS not in raw:
+                return False
+            doc, rest = json.loads(raw), None
+        else:
+            with path.open("rb") as fh:
+                head = fh.read(20)
+                if head[:4] != b"glTF" or head[16:20] != b"JSON":
+                    return False
+                js = fh.read(struct.unpack("<I", head[12:16])[0])
+                if SPEC_GLOSS.encode() not in js:
+                    return False
+                doc, rest = json.loads(js), fh.read()          # `rest` = the BIN chunk header and data, untouched
+    except (OSError, ValueError, struct.error):
+        return False
+    for mat in doc.get("materials", []):
+        ext = (mat.get("extensions") or {}).pop(SPEC_GLOSS, None)
+        if ext is None:
+            continue
+        pbr = mat.setdefault("pbrMetallicRoughness", {})
+        if "diffuseFactor" in ext:
+            pbr["baseColorFactor"] = ext["diffuseFactor"]
+        if "diffuseTexture" in ext:
+            pbr["baseColorTexture"] = ext["diffuseTexture"]
+        pbr["metallicFactor"] = 0.0
+        pbr["roughnessFactor"] = round(min(1.0, max(0.0, 1.0 - float(ext.get("glossinessFactor", 1.0)))), 3)
+        if not mat["extensions"]:
+            del mat["extensions"]
+    for key in ("extensionsUsed", "extensionsRequired"):
+        if key in doc:
+            doc[key] = [e for e in doc[key] if e != SPEC_GLOSS]
+            if not doc[key]:
+                del doc[key]
+    body = json.dumps(doc, separators=(",", ":")).encode()
+    if rest is None:
+        path.write_text(body.decode(), encoding="utf-8")
+        return True
+    body += b" " * (-len(body) % 4)
+    out = struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(body) + len(rest)) + struct.pack("<I4s", len(body), b"JSON") + body + rest
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_bytes(out)
+    tmp.replace(path)
+    return True
+
+
 def _pick_thumb(model: dict) -> str:
     """The smallest Sketchfab thumbnail that is at least 200 px wide (else the largest)."""
     images = sorted(((model.get("thumbnails") or {}).get("images") or []), key=lambda i: i.get("width", 0))
@@ -74,6 +131,7 @@ class OnlineModels:
         self.max_mb = max_mb
         self.http = client or httpx.Client(timeout=30, follow_redirects=True, headers={"User-Agent": USER_AGENT})
         self.results: list[Result] = []
+        self.last_query = ""
         self._ph: tuple[float, dict] | None = None
 
     # ---- search ---------------------------------------------------------------------------------------
@@ -124,6 +182,7 @@ class OnlineModels:
 
     def search(self, query: str, limit: int = 4) -> str:
         """Top results from both sites (numbered); the numbers are what download() takes."""
+        self.last_query = query
         found: list[Result] = []
         notes = []
         try:
@@ -184,6 +243,7 @@ class OnlineModels:
             return "", str(e)
         except (httpx.HTTPError, OSError, ValueError, KeyError, zipfile.BadZipFile) as e:
             return "", f"The download failed: {e}"
+        modernise_materials(self.props_dir / rel)                     # so the board draws its colours, not a white ball
         self._credit(pick, rel)
         return rel, f"Downloaded {pick.title} ({pick.license}, by {pick.author}) to {rel}."
 

@@ -25,7 +25,7 @@ from pathlib import Path
 import httpx
 
 from .blender_gen import BlenderGenerator
-from .models_online import OnlineModels
+from .models_online import OnlineModels, modernise_materials
 from .samples import write_samples
 from .triposr_gen import PhotoTo3D
 
@@ -142,17 +142,22 @@ SW_MINIMIZE, SW_RESTORE = 6, 9
 INTERFACE_TOOLS = [
     ("open_interface", "Open the full-screen hand-tracked 3D board (minimises Alfred; you can see it).", {}, []),
     ("close_interface", "Close the board and bring Alfred back.", {}, []),
-    ("search_models", "Search free online 3D model sites, only after the user said yes to looking online.",
+    ("search_models", "Search free online 3D model sites, only after the user said yes to looking online. Results are remembered.",
      {"query": ("STRING", "what model to look for, e.g. 'ferrari' or 'oak chair'"),
-      "agreed": ("BOOLEAN", "true only once the user has said yes to looking online")}, ["query"]),
-    ("download_model", "Download one of the search results into the props folder, by its number, and show it.",
-     {"number": ("INTEGER", "the result number the user picked")}, ["number"]),
+      "agreed": ("BOOLEAN", "true only once the user has said yes to looking online"),
+      "show": ("BOOLEAN", "put the results on the board as cards with previews (default true)")}, ["query"]),
+    ("show_options", "Put the remembered search results back on the board with previews (or hide them); no new search.",
+     {"show": ("BOOLEAN", "true = show (default), false = hide them")}, []),
+    ("download_model", "Download one of the remembered search results by its number and show it; 0 = none of these.",
+     {"number": ("INTEGER", "the result number the user picked, or 0 for none"),
+      "keep_options": ("BOOLEAN", "leave the option cards on the board (default: they go away)")}, ["number"]),
     ("make_model", "Make a new 3D model from a description (Blender, about a minute) when none can be found.",
      {"description": ("STRING", "what to make, e.g. 'a wooden stool' or 'a toy robot'"),
       "name": ("STRING", "short file name, optional")}, ["description"]),
     ("board", "Put things on the open board, or look at it.",
-     {"action": ("STRING", "props (list), show (a prop), card, explode, assemble, clear, reset, look"),
-      "name": ("STRING", "prop file name, for show"),
+     {"action": ("STRING", "look (what is on the board), props (list), show (a prop), remove (ONE item), card, explode, "
+                           "assemble, clear (EVERYTHING on it), reset"),
+      "name": ("STRING", "prop or item name, for show and remove"),
       "title": ("STRING", "card title"), "text": ("STRING", "card text")}, ["action"]),
 ]
 # Photo to 3D (TripoSR): on since it has had real runs on the RTX 5050 (clean cut-outs and a photo with a background).
@@ -164,10 +169,12 @@ if PHOTO_TO_MODEL:
 INTERFACE_TOOL_NAMES = {n for n, *_ in INTERFACE_TOOLS} | {PHOTO_TOOL[0]}
 INTERFACE_PROMPT = """
 
-The board is a full-screen space where {user} moves 3D props and cards with their hands; when open you see it \
-(camera plus props) as your screen share. Gestures: pinch (thumb and index) and drag moves; hold still ~1 s to rotate in 3D; \
-two hands scale; clap clears; a quick pinch taps. Use the board tool to put things on it. If a prop isn't there, ask {user} whether to look online \
-before search_models; download_model only the number they pick. If nothing online fits, offer make_model."""
+The board is a full-screen space where {user} moves 3D props and cards with their hands; when open you see it (camera plus \
+props) as your screen share, and every board tool ends with what is on it now. Gestures: pinch (thumb and index) and drag \
+moves; hold still ~1 s to rotate in 3D; two hands scale; clap clears; a quick pinch taps. Decide for yourself which tools to \
+use. Read the board (board look) before acting on "this", "it" or "the list"; remove just the thing meant (board remove) and \
+clear only when asked to clear everything; to see earlier search results again use show_options, not a new search or a text \
+card; ask {user} before searching online unless they already asked you to; offer make_model when nothing fits."""
 INTERFACE_PROMPT_PHOTO = " photo_to_model turns a picture or camera snapshot into a model."
 if PHOTO_TO_MODEL:
     INTERFACE_PROMPT += INTERFACE_PROMPT_PHOTO
@@ -202,6 +209,8 @@ class Board:
         self.on_action = on_action or (lambda text: None)
         self.on_notice = on_notice or (lambda text: None)       # tells Live something happened on the board (a card was picked)
         self.online = OnlineModels(self.props_dir, max_faces, max_download_mb, http)
+        self._thumbs: dict[int, str] | None = None             # preview file names of the remembered options, once fetched
+        self._last_post = 0.0                                  # when a command was last sent to the page
         self.generator = generator or BlenderGenerator(self.props_dir, generate_model, blender_path, api_key_env, usage)
         self.photo = photo or PhotoTo3D(self.root, self.props_dir, find_picture, camera_frame, pause_gpu, resume_gpu,
                                         on_notice=lambda text: self.on_notice(text))
@@ -256,6 +265,9 @@ class Board:
                "orbs": [{"title": "Notes", "path": "sample-notes", "kind": "notes"},
                         {"title": "Props", "path": str(self.props_dir), "kind": "media"}]}
         (self.dir / "barehands.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+        for model in (self.props_dir / "downloads").rglob("*") if (self.props_dir / "downloads").is_dir() else ():
+            if model.suffix.lower() in PROP_MODELS and modernise_materials(model):       # models downloaded before this fix
+                self.on_action(f"fixed the materials of {model.name}")
         (self.dir / "state").mkdir(exist_ok=True)
 
     # ---- processes and windows ---------------------------------------------------------------
@@ -408,6 +420,7 @@ class Board:
     # ---- commands -----------------------------------------------------------------------------
 
     def _post(self, cmd: dict) -> bool:
+        self._last_post = time.time()
         r = httpx.post(f"{self.url}/cmd", content=json.dumps(cmd), timeout=5,
                        headers={"Content-Type": "application/json"})
         return r.status_code == 204
@@ -434,34 +447,123 @@ class Board:
         every = [p for p in names if words and all(w in _squash(p) for w in words)]
         return (exact or part or every or [None])[0]
 
-    def search_models(self, query: str, agreed: bool = False) -> str:
-        """Search the free model sites; when the board is open the results also appear on it as cards to pick from."""
+    # ---- what is on the board: state the model can read ------------------------------------------------------
+
+    SETTLE_MIN_S = 0.3            # the page takes a command on its next heartbeat; its state lags a moment behind
+    SETTLE_MAX_S = 1.8            # things arriving fade in and things leaving fade out; wait for that to finish, at most this long
+
+    def _read_items(self) -> list[dict] | None:
+        try:
+            return httpx.get(f"{self.url}/state", timeout=2).json().get("items", [])
+        except (httpx.HTTPError, ValueError, AttributeError):
+            return None
+
+    def _board_items(self, settle: bool = True) -> list[dict] | None:
+        """The things on the open board, from the page's own heartbeat; None when the board is closed or can't be read.
+        Right after a command the page's state is behind (and fading things still count), so wait until it has settled:
+        otherwise the model is told the old picture ('removed', and still listed)."""
+        if not self.is_open:
+            return None
+        raw = self._read_items()
+        if raw is not None and settle and time.time() - self._last_post < 3.0:
+            time.sleep(max(0.0, self._last_post + self.SETTLE_MIN_S - time.time()))
+            deadline, prev = time.time() + self.SETTLE_MAX_S, None
+            while True:
+                raw = self._read_items()
+                if raw is None:
+                    break
+                steady = all(float(i.get("op", 1)) >= 0.95 for i in raw)
+                snap = [(i.get("type"), i.get("title"), i.get("src")) for i in raw]
+                if (steady and snap == prev) or time.time() > deadline:
+                    raw = [i for i in raw if float(i.get("op", 1)) >= 0.5]       # past the deadline: leave out the fading ones
+                    break
+                prev = snap
+                time.sleep(0.15)
+        if raw is None:
+            return None
+        out = []
+        for i in raw:
+            kind = i.get("type")
+            if kind in ("widget", "orb", "panel", "browser"):      # the ring, its menu and open notes aren't things to talk about
+                continue
+            src, title = i.get("src") or "", i.get("title") or ""
+            label = title or (Path(src).stem.replace("-", " ").replace("_", " ") if src else str(kind))
+            out.append({"kind": kind, "label": label, "key": src or title, "grabbed": bool(i.get("g")),
+                        "option": bool(re.match(r"^\d{1,2}\. ", title)) or title == NONE_TITLE})
+        return out
+
+    def status(self) -> str:
+        """One readable line: what is on the board, and which search options are remembered (and whether they are showing)."""
+        items = self._board_items()
+        if not self.is_open:
+            parts = ["The board is closed."]
+        elif items is None:
+            parts = ["The board is open (I can't read what is on it right now)."]
+        else:
+            things = [f"{i['label']} ({i['kind']})" for i in items if not i["option"]]
+            parts = ["On the board: " + (", ".join(things) if things else "nothing") + "."]
+        if self.online.results:
+            showing = bool(items) and any(i["option"] for i in items)
+            where = "on the board now" if showing else "not on the board (show_options puts them back)"
+            parts.append(f"Search options for {self.online.last_query!r}, {where}: "
+                         + "; ".join(f"{r.n}. {r.title}" for r in self.online.results) + ".")
+        return " ".join(parts)
+
+    # ---- online models: search, remembered options, download -----------------------------------------------
+
+    def search_models(self, query: str, agreed: bool = False, show: bool = True) -> str:
+        """Search the free model sites. The results are remembered; with the board open they go up as cards (unless show=False)."""
         if not agreed:
             return (f"Not searched yet: ask the user first, e.g. \"There is no {query} in your props; shall I look online?\" "
                     "and call search_models again with agreed=true after their yes.")
         self._dismiss_options()
         out = self.online.search(query)
-        if self.is_open and self.online.results:
-            try:
-                thumbs = self.online.fetch_thumbs(self.props_dir / OPTIONS_DIR)
-                for r in self.online.results:
-                    pic = f"{{{{img:/media/{OPTIONS_DIR}/{thumbs[r.n]}}}}} " if r.n in thumbs else ""
-                    self._post({"a": "add_card", "title": f"{r.n}. {r.title}", "body": pic + r.line().split(" - ", 1)[1]})
-                self._post({"a": "add_card", "title": NONE_TITLE, "body": "Tap this, or say \"none\", to dismiss the options"})
-            except httpx.HTTPError:
-                pass
-            out += "\nThey are on the board: the user can tap one, or say its number, or say none."
+        self._thumbs = None
+        if self.is_open and self.online.results and show:
+            self._post_options()
+            out += "\nThey are on the board: the user can tap one, say its number, or say none."
         return out
 
-    def download_model(self, number: int) -> str:
-        """Download result `number` (0 = none of these), show it, and clear the option cards."""
+    def _post_options(self) -> None:
+        """Put the remembered options on the board as cards with their previews (fetched once, then reused)."""
+        folder = self.props_dir / OPTIONS_DIR
+        if self._thumbs is None or any(not (folder / name).is_file() for name in self._thumbs.values()):
+            self._thumbs = self.online.fetch_thumbs(folder)
+        try:
+            for r in self.online.results:
+                pic = f"{{{{img:/media/{OPTIONS_DIR}/{self._thumbs[r.n]}}}}} " if r.n in self._thumbs else ""
+                self._post({"a": "add_card", "title": f"{r.n}. {r.title}", "body": pic + r.line().split(" - ", 1)[1]})
+            self._post({"a": "add_card", "title": NONE_TITLE, "body": "Tap this, or say \"none\", to dismiss the options"})
+        except httpx.HTTPError:
+            pass
+
+    def show_options(self, show: bool = True) -> str:
+        """Bring the remembered search results back onto the board with previews (or hide them): no new search."""
+        results = self.online.results
+        if not results:
+            return "There are no search results to show. Search first (and ask the user before searching online)."
+        listing = "; ".join(f"{r.n}. {r.title}" for r in results)
+        if not self.is_open:
+            return f"The options are: {listing}. The board is closed; open the interface to see them with previews."
+        if not show:
+            self._dismiss_options()
+            return "Hid the options from the board; I still remember them."
+        present = {i["label"] for i in (self._board_items() or []) if i["option"]}
+        if {f"{r.n}. {r.title}" for r in results} | {NONE_TITLE} <= present:
+            return "The options are already on the board."
+        self._dismiss_options()                                  # clear any stragglers so nothing appears twice
+        self._post_options()
+        return f"Put the {len(results)} options back on the board with previews: {listing}."
+
+    def download_model(self, number: int, keep_options: bool = False) -> str:
+        """Download remembered result `number` (0 = none of these) and show it. The option cards go away unless kept."""
         number = int(number)
         if number == 0:
             self._dismiss_options()
-            self.online.results = []
-            return "Dismissed the options; nothing was downloaded."
+            return "Hid the options; nothing was downloaded. I still remember them (show_options brings them back)."
         rel, msg = self.online.download(number)
-        self._dismiss_options()
+        if not keep_options:
+            self._dismiss_options()
         if rel:
             self.on_action(f"downloaded {rel}")
             msg += " " + (self.command("show", name=rel) if self.is_open else "Open the interface to see it.")
@@ -469,22 +571,38 @@ class Board:
 
     def _dismiss_options(self) -> None:
         """Send the option cards away (the board's own 'ripped away' animation); harmless if they are already gone."""
-        if not self.is_open:
-            return
         # only cards that are really there: the board treats a title it cannot find as "the last item" and would
         # rip away your prop (or the ring) instead
-        try:
-            present = {i.get("title") for i in httpx.get(f"{self.url}/state", timeout=2).json().get("items", []) if i.get("type") == "card"}
-        except (httpx.HTTPError, ValueError, AttributeError):
+        items = self._board_items()
+        if items is None:
             return
-        for t in [f"{r.n}. {r.title}" for r in self.online.results] + [NONE_TITLE]:
-            if t not in present:
-                continue
+        for title in [i["label"] for i in items if i["option"]]:
             try:
-                self._post({"a": "yank", "title": t})
+                self._post({"a": "yank", "title": title})
             except httpx.HTTPError:
                 return
 
+    def remove(self, name: str = "") -> str:
+        """Take ONE thing off the board: the one named, else the one being held, else the only one there."""
+        items = self._board_items()
+        if items is None:
+            return "I can't read the board right now (is it open?)."
+        things = [i for i in items if not i["option"]]
+        q = _squash(name)
+        if q:
+            hits = [i for i in things if q in _squash(i["label"]) or q in _squash(i["key"])]
+        else:
+            hits = [i for i in things if i["grabbed"]] or (things if len(things) == 1 else [])
+        if len({i["key"] or i["label"] for i in hits}) != 1:
+            if hits:
+                what = f"Several things match {name!r}"
+            else:
+                what = f"Nothing on the board matches {name!r}" if q else "I can't tell which one is meant"
+            return f"{what}. On the board: " + (", ".join(i["label"] for i in things) or "nothing") + ". Say which one to remove."
+        target = hits[0]
+        self._post({"a": "yank", "title": target["key"] or target["label"]})
+        self.on_action(f"removed {target['label']} from the board")
+        return f"Removed {target['label']} from the board."
     def _watch_picks(self) -> None:
         """While the board is open: notice a card picked by pinch-tap or mouse click (the page reports it as `picked`)."""
         seen = None
@@ -507,8 +625,8 @@ class Board:
 
     def _on_pick(self, n: int) -> None:
         if n == 0:
-            self.online.results = []
-            self.on_notice("The user chose none of the options, so nothing was downloaded. Ask what they would like instead.")
+            self.on_notice("The user chose none of the options, so nothing was downloaded (I still remember them). "
+                           "Ask what they would like instead.")
             return
         title = next((r.title for r in self.online.results if r.n == n), f"option {n}")
         self.on_notice(f"The user tapped option {n} ({title}) on the board; downloading it now.")
@@ -538,11 +656,9 @@ class Board:
             items = self.props()
             return ("Props: " + ", ".join(items[:40])) if items else f"No props yet; drop .glb/.gltf models or pictures in {self.props_dir}."
         if action == "look":
-            try:
-                st = httpx.get(f"{self.url}/state", timeout=5).text
-            except httpx.HTTPError as e:
-                return f"I couldn't read the board: {e}"
-            return f"Board state: {st[:1500]}"
+            return self.status()
+        if action == "remove":
+            return self.remove(name or title)
         if action == "show":
             rel = self.find_prop(name)
             if not rel:
@@ -557,7 +673,8 @@ class Board:
             return "Card added." if ok else "The board refused the card."
         if action in ("explode", "assemble", "clear", "reset"):
             ok = self._post({"a": action})
-            return f"Board: {action}." if ok else f"The board refused {action}."
+            label = {"clear": "cleared everything (the ring too; reset brings it back)"}.get(action, action)
+            return f"Board: {label}." if ok else f"The board refused {action}."
         return f"unknown board action {action}"
 
 
@@ -570,13 +687,19 @@ def call_interface_tool(board: Board | None, name: str, args: dict) -> str:
         if name == "close_interface":
             return board.close()
         if name == "search_models":
-            return board.search_models(str(args.get("query", "")), bool(args.get("agreed", False)))
-        if name == "photo_to_model":
-            return board.photo_to_model(str(args.get("picture", "")), str(args.get("name", "")))
-        if name == "make_model":
-            return board.make_model(str(args.get("description", "")), str(args.get("name", "")))
-        if name == "download_model":
-            return board.download_model(int(args.get("number", 0)))
-        return board.command(**{k: str(v) for k, v in args.items() if k in ("action", "name", "title", "text")})
+            out = board.search_models(str(args.get("query", "")), bool(args.get("agreed", False)), bool(args.get("show", True)))
+        elif name == "show_options":
+            out = board.show_options(bool(args.get("show", True)))
+        elif name == "photo_to_model":
+            out = board.photo_to_model(str(args.get("picture", "")), str(args.get("name", "")))
+        elif name == "make_model":
+            out = board.make_model(str(args.get("description", "")), str(args.get("name", "")))
+        elif name == "download_model":
+            out = board.download_model(int(args.get("number", 0)), bool(args.get("keep_options", False)))
+        else:
+            out = board.command(**{k: str(v) for k, v in args.items() if k in ("action", "name", "title", "text")})
+            if str(args.get("action", "")).lower() in ("look", "props"):
+                return out
+        return f"{out}\n[{board.status()}]"                 # every tool answer ends with what is on the board now
     except Exception as e:
         return f"{name} failed: {e}"

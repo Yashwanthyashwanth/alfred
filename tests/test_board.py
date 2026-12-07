@@ -86,7 +86,7 @@ def test_board_commands(tmp_path, fake_server):
     assert "couldn't find a prop" in b.command("show", name="spaceship")
     assert b.command("card", title="PLAN", text="step one") == "Card added."
     assert "explode" in b.command("explode")
-    assert "cards" in b.command("look")
+    assert b.command("look").startswith("On the board:")                       # a readable summary, not a raw dump
     assert got == [{"a": "hand", "src": "models/Engine_V8.glb"}, {"a": "add_img", "src": "logo.png"},
                    {"a": "add_card", "title": "PLAN", "body": "step one"}, {"a": "explode"}]
     assert "unknown board action" in b.command("dance")

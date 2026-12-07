@@ -36,6 +36,10 @@ throwaway profile, drive it over the DevTools websocket (`websockets.sync.client
 with `getBoundingClientRect`, click with `Input.dispatchMouseEvent`, and read `/state`. Stop only that Chrome and delete
 the folder afterwards. Don't use the app's Browser pane for the board page: it would ask for your real webcam.
 
+**Replaying a real conversation.** When a log shows Alfred going wrong, replay its tool calls (`call_interface_tool`)
+against the real board page in that headless Chrome, with a prop already on the board, and print each answer: this is how
+"every new search deletes your prop", "the list stays after a pick" and "the status line is one step behind" were found.
+
 **Fresh-clone check after a push.** `ruff` skips anything `.gitignore` ignores, and so does `git add -A`, so a folder that
 is ignored by mistake passes every local check while GitHub never gets it (this happened to `src/alfred/interface/`: the
 rule `interface/` also matched it; ignore rules for downloaded folders must start with `/`, and a `.gitignore` pattern

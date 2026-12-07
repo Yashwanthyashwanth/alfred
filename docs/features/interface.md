@@ -15,6 +15,8 @@ things on the board and sees it. It is [barehands](https://github.com/jaredrhod/
 | Part a model / put it back | "Explode it" / "assemble it" | Drag two fingers on an empty pinch |
 | Clear / re-centre | "Clear the board" / "reset" | Clap (palms together) |
 | What is on it | "What's on the board?" | — |
+| Show the earlier options again / hide them | "Show me the list again" / "hide the list" | **None of these** card hides them (they are still remembered) |
+| Take one thing off | "Delete this" / "remove the Lamborghini" (the one you are holding, the one named, or the only one) | Clap clears everything |
 | Find a prop online | "Look online for a ferrari" (after it asks), then "download number two" | — |
 | Make a prop | "Make me a toy robot" | — |
 | Make a prop from a picture | "Make a 3D model from mug.jpg" / "from the camera" | — |
@@ -38,6 +40,19 @@ and keyboard control stays off unless you switch it on. The ring on the board sh
 Props: put `.glb` / `.gltf` models and pictures in `Pictures\alfred-props` (or `interface.props_dir`).
 Models in a `holo` subfolder render as a blue hologram wireframe. Export from Blender as glTF. An empty props\nfolder gets three generated samples the first time you open the board (no download, no licence):\n`sample_engine` (14 parts, to try `explode`), `sample_rocket` and, as a hologram, `sample_tower`. They are\nnever written into a folder that already has models or pictures.
 
+**How Alfred decides what to do.** There is no fixed script for the board. Alfred gets two things and chooses for itself.
+*State it can read:* `board look` (and the end of every board tool's answer) says in one line what is on the board and which
+search options are remembered and whether they are showing, e.g. "On the board: sample engine (model). Search options for
+'Earth', not on the board (show_options puts them back): 1. Kokeshi earth; ...". That line waits until the page has settled
+(a thing that is still fading in or out is not counted), so it never describes the step before. *Small tools it can combine:*
+`search_models` (results are remembered; `show` false = just hear them), `show_options` (put the remembered results back with
+previews, or hide them, without searching again), `download_model` (`keep_options` to leave the list up; 0 = none of these,
+which hides the cards but keeps the results), `board remove` (one item) and `board clear` (everything, described as that),
+`make_model`, `photo_to_model`. The prompt states principles instead of steps: read the board before acting on "this", "it" or
+"the list"; remove just the thing meant; use `show_options`, not a new search or a text card, to see earlier results; ask
+before searching online unless you already asked it to (the one rule that is kept, because your search words leave the
+laptop). This came from a real conversation where "show me the list again" had no tool, so Alfred read the list aloud and then
+improvised a `clear` (which wiped the Earth you had just downloaded) and a plain text card (no pictures).
 **Online props.** If a prop isn't in your folder, Alfred asks "shall I look online?". On a yes it searches
 **Sketchfab** (huge; search is open, downloads need your free API token as `SKETCHFAB_TOKEN` in `.env`, which you
 add yourself, never in chat) and **Poly Haven** (CC0, no account), and says the top 4 aloud and, if the board is open,
@@ -58,6 +73,12 @@ Every download gets a `credit.json` beside it and a line in `props\CREDITS.md` (
 most licences, CC-BY included, ask for credit; some are non-commercial, and the card says which. Downloads are checked
 (HTTPS only, Poly Haven's checksums, no files that aren't model files, nothing outside the folder). Not built:
 Poly Pizza (needs its own key and I couldn't verify its API).
+
+**Old-style materials.** Some Sketchfab models use the older "specular-glossiness" material, which the board's three.js
+(r160) doesn't read: the texture is in the file but the model is drawn as a plain white ball (a Sketchfab Earth did exactly
+that). Alfred rewrites such materials as ordinary metallic-roughness ones when it downloads a model, and once more over
+your earlier downloads each time the board opens (only the material description changes; roughness = 1 - glossiness, the
+specular part is dropped).
 
 **Making models.** If nothing online fits, Alfred offers to make one: "make me a toy robot", "a wooden stool with a
 drawer". Gemini Flash-Lite writes a Blender Python script from your description (one call, a second only if the first
