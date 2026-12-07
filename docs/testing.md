@@ -28,3 +28,10 @@ constructs, also start a throwaway copy: a temp folder as the working directory 
 `[wake] enabled = false` and a `models` junction, `ALFRED_DATA_DIR` pointing inside it, then
 `main(native=False, port=8767, show=False)` from a small script, request `http://127.0.0.1:8767/` (that builds the whole
 UI), check stderr and the browser console are empty, then stop only that process and delete the folder.
+
+**Browser check of the board page.** The branded page (`alfred-stage.html`) can be tested without your webcam: start
+barehands from a scratch folder (`Board.install`, `write_config`, `write_page`, `_start_server` on port 8795), launch Chrome
+with `--headless=new --use-fake-device-for-media-stream --use-fake-ui-for-media-stream --remote-debugging-port=9333` and a
+throwaway profile, drive it over the DevTools websocket (`websockets.sync.client`), post cards with `/cmd`, read positions
+with `getBoundingClientRect`, click with `Input.dispatchMouseEvent`, and read `/state`. Stop only that Chrome and delete
+the folder afterwards. Don't use the app's Browser pane for the board page: it would ask for your real webcam.

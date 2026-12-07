@@ -7,7 +7,7 @@ webcam or a shared screen, and uses tools while you talk. Powered by the Gemini 
 | --- | --- | --- |
 | Start | "Alfred" (wake word) | Talk tab → **Start Live voice** |
 | Stop | "That's all", "go to sleep", "stop yourself" | **Stop Live voice** |
-| Camera off / on | "Turn off the camera" / "camera on" | Camera card → **On** switch (the only camera control) |
+| Camera off / on (only when you ask: the live model's unprompted or contradictory on/off pairs are ignored) | "Turn off the camera" / "camera on" | Camera card → **On** switch (the only camera control) |
 | Mute mic | — | **Mute mic** |
 | Interrupt Alfred | Just speak (with headphones) | **Headphones on** switch |
 | Type instead | — | Message box (goes to Live while it runs) |

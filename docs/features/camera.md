@@ -6,7 +6,8 @@ photos and videos when asked.
 | Action | Voice | App |
 | --- | --- | --- |
 | Camera on/off | "Turn off the camera" | Camera card → **On** |
-| Take a photo | "Alfred, take a photo" | **Take photo** |
+| Take a photo | "Alfred, take a photo" (while the interface board is open: a picture of the board, since Chrome has the webcam) | **Take photo** |
+| Screenshot | "Take a screenshot" (saved with the photos as `alfred-screenshot_*.jpg`; `.env` windows blacked out) | - |
 | Record video | "Start recording" / "stop recording" | **Record video** |
 | Record the screen | "Record the screen" / "stop the recording"; "record the screen without sound" | - (voice only) |
 | Show photos | "Show me my father's photo" | — (see [display window](display-window.md)) |

@@ -4,12 +4,15 @@ typed chat and the app buttons all do the same thing."""
 from __future__ import annotations
 
 import threading
+import time
 
 from .media import VideoRecorder, photos_dir, screen_frame_source, take_photo, videos_dir
 
 MEDIA_TOOLS = [
     ("take_photo", "Take a photo with the webcam right now (full quality). Use when asked to take "
      "a photo or picture.", {"note": ("STRING", "what the photo is of, if known")}, []),
+    ("take_screenshot", "Save a picture of the screen (the board, when it is open) as a file.",
+     {"note": ("STRING", "what it shows, if known")}, []),
     ("start_recording", "Start recording a video from the webcam with sound.", {}, []),
     ("stop_recording", "Stop the video recording (camera or screen) and save it.", {}, []),
     ("start_screen_recording", "Start recording the screen, with sound (your voice and what the laptop plays) unless sound is false.",
@@ -29,10 +32,12 @@ class MediaControl:
         self.recorder: VideoRecorder | None = None
         self.screen_recorder: VideoRecorder | None = None
         self.blocked = lambda title: False        # windows never recorded (.env and the user's blocked titles)
+        self.board_open = lambda: False           # set by the app: the board holds the webcam while it is open
+        self.board_frame = lambda: None           # the board's own view (camera + props), while it is open
         self._screen_timer: threading.Timer | None = None
 
     def _ensure_camera(self) -> None:
-        if not self.camera.running:
+        if not self.camera.running and not self.board_open():        # the board's Chrome has the webcam while it is open
             self.camera.start()
 
     def _frame(self, wait_s: float = 4.0):
@@ -47,13 +52,30 @@ class MediaControl:
         return None
 
     def take_photo(self, note: str = "") -> str:
-        f = self._frame()
+        if self.board_open():                                         # Chrome has the webcam: save the board's view instead
+            f = self.board_frame()
+            note = (note + " (the board's view)").strip()
+        else:
+            f = self._frame()
         if f is None:
             return "The camera isn't giving a picture (is it in use by another app?)."
         path = take_photo(f, photos_dir(self.cfg), self.store, self.history, note)
         self.on_action(f"photo saved: {path}")
         return f"Photo saved to {path}"
 
+    def take_screenshot(self, note: str = "") -> str:
+        """A picture of the whole main screen (the board when it is open), .env windows blacked out."""
+        import cv2
+        img = screen_frame_source(self.blocked, max_side=3840)()
+        if img is None:
+            return "I couldn't capture the screen right now."
+        out = photos_dir(self.cfg)
+        out.mkdir(parents=True, exist_ok=True)
+        path = out / time.strftime("alfred-screenshot_%Y-%m-%d_%H-%M-%S.jpg")
+        path.write_bytes(cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 92])[1].tobytes())
+        self.store.add_observation("photo", f"{note + '. ' if note else ''}screenshot saved to {path}")
+        self.on_action(f"screenshot saved: {path}")
+        return f"Screenshot saved to {path}"
     def start_recording(self) -> str:
         if self.recorder and self.recorder.recording:
             return f"Already recording ({self.recorder.seconds:.0f} s) to {self.recorder.path}"

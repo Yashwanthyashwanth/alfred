@@ -65,7 +65,7 @@ things on screen); not for small movements or repeats. Never reply aloud to [vis
 SESSION_TOOLS = [
     ("end_conversation", "End this live conversation (go quiet / go to sleep). Use when Yashwanth says "
      "stop, that's all, go to sleep, bye, or 'stop yourself'.", {}, []),
-    ("camera_control", "Turn the webcam off (voice only) or back on.",
+    ("camera_control", "Turn the webcam off (voice only) or back on, only when the user asks.",
      {"on": ("BOOLEAN", "true = camera on, false = camera off")}, ["on"]),
     ("label_photo", "Note who/what is in a picture so it's found instantly next time.",
      {"name": ("STRING", "file name or path"), "note": ("STRING", "who/what is in it")}, ["name", "note"]),
@@ -630,14 +630,29 @@ class GeminiLive:
         n = self.facts.forget(str(args.get("contains", "")))
         return f"Forgot {n} fact(s)." if n else "No saved fact matched."
 
+    def _camera_control(self, want: bool) -> str:
+        """Turn the camera on or off, but only when the user just asked. The live model sometimes fires an on/off
+        pair by itself (greetings, "open interface": 30 times in two days), which flipped the camera for no reason."""
+        now = time.time()
+        if now - self._last_heard > 30:
+            return "Ignored: nobody asked for the camera to change just now."
+        last = getattr(self, "_cam_call", None)                     # (when, wanted, state before that call)
+        if last and now - last[0] < 6 and last[1] != want:
+            self._cam_call = None
+            self.video_on = last[2]                                  # conflicting pair: put it back as it was
+            self.on_event("camera", self.video_on)
+            return "Ignored: I got camera on and off together, so I left the camera as it was. Ask which one is wanted."
+        self._cam_call = (now, want, self.video_on)
+        self.video_on = want
+        self.on_event("camera", self.video_on)
+        return "Camera on." if self.video_on else "Camera off; voice only now."
+
     def _session_tool(self, name: str, args: dict) -> str:
         if name == "end_conversation":
             self._closing = True
             return "Ending the conversation after this reply."
         if name == "camera_control":
-            self.video_on = bool(args.get("on", True))
-            self.on_event("camera", self.video_on)
-            return "Camera on." if self.video_on else "Camera off; voice only now."
+            return self._camera_control(bool(args.get("on", True)))
         if name == "label_photo":
             return self._label_photo(str(args.get("name", "")), str(args.get("note", "")))
         if name == "name_person":

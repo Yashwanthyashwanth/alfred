@@ -170,25 +170,104 @@ def test_unknown_number_before_a_search(online):
     assert slug("Ferrari F40 (Black)!") == "ferrari-f40-black"
 
 
-def test_board_shows_results_as_cards_and_opens_the_download(tmp_path, fake, monkeypatch):
-    (tmp_path / "barehands").mkdir()
+def _board(tmp_path, fake):
+    (tmp_path / "barehands").mkdir(exist_ok=True)
     (tmp_path / "barehands" / "server.py").write_text("#", encoding="utf-8")
-    b = Board(tmp_path, tmp_path / "props", http=httpx.Client(transport=httpx.MockTransport(fake)))
+    return Board(tmp_path, tmp_path / "props", http=httpx.Client(transport=httpx.MockTransport(fake)))
+
+
+def test_alfred_asks_before_searching_online(tmp_path, fake):
+    b = _board(tmp_path, fake)
+    out = b.search_models("earth globe")
+    assert "ask the user first" in out and "agreed=true" in out
+    assert not fake.requests                                   # nothing left the laptop
+    assert "Barrel_01" in b.search_models("barrel", agreed=True)
+
+
+def test_results_become_cards_with_a_none_option(tmp_path, fake, monkeypatch):
+    b = _board(tmp_path, fake)
     cmds = []
     monkeypatch.setattr(b, "_post", lambda cmd: cmds.append(cmd) or True)
-    out = b.search_models("barrel")
-    assert "Barrel_01" in out and cmds == []                  # board closed: text only
+    out = b.search_models("barrel", agreed=True)
+    assert "Barrel_01" in out and cmds == []                   # board closed: text only
     b.is_open = True
-    b.search_models("barrel")
-    assert cmds[0]["a"] == "add_card" and cmds[0]["title"] == "1. Barrel_01" and "CC0" in cmds[0]["body"]
+    out = b.search_models("barrel", agreed=True)
+    cards = [c for c in cmds if c["a"] == "add_card"]
+    assert cards[0]["title"] == "1. Barrel_01" and "CC0" in cards[0]["body"]
+    assert cards[-1]["title"] == "None of these" and "tap" in cards[-1]["body"].lower()
+    assert "tap one" in out and "say none" in out
+    # a new search sends the previous search's cards away first
+    assert [c["title"] for c in cmds if c["a"] == "yank"] == ["1. Barrel_01", "2. Helmet V1", "None of these"]
+
+
+def test_a_new_search_and_a_download_clear_the_old_option_cards(tmp_path, fake, monkeypatch):
+    b = _board(tmp_path, fake)
+    cmds = []
+    monkeypatch.setattr(b, "_post", lambda cmd: cmds.append(cmd) or True)
+    b.is_open = True
+    b.search_models("barrel", agreed=True)
+    del cmds[:]
     monkeypatch.setattr(b, "props", lambda: ["downloads/polyhaven/Barrel_01/Barrel_01.gltf"])
     msg = b.download_model(1)
-    assert "Downloaded Barrel_01" in msg and cmds[-1] == {"a": "hand", "src": "downloads/polyhaven/Barrel_01/Barrel_01.gltf"}
-    assert "look online" in b.command("show", name="spaceship")
+    assert "Downloaded Barrel_01" in msg
+    assert [c["title"] for c in cmds if c["a"] == "yank"] == ["1. Barrel_01", "2. Helmet V1", "None of these"]      # cards sent away
+    assert cmds[-1] == {"a": "hand", "src": "downloads/polyhaven/Barrel_01/Barrel_01.gltf"}
+    b.search_models("barrel", agreed=True)
+    del cmds[:]
+    assert b.download_model(0) == "Dismissed the options; nothing was downloaded."          # "none of these", by voice
+    assert [c["a"] for c in cmds] == ["yank", "yank", "yank"] and b.online.results == []        # both options and the none card
+
+
+def test_a_card_picked_on_the_board_is_downloaded_and_live_is_told(tmp_path, fake, monkeypatch):
+    b = _board(tmp_path, fake)
+    notices, cmds = [], []
+    b.on_notice = notices.append
+    monkeypatch.setattr(b, "_post", lambda cmd: cmds.append(cmd) or True)
+    monkeypatch.setattr(b, "props", lambda: ["downloads/polyhaven/Barrel_01/Barrel_01.gltf"])
+    b.is_open = True
+    b.search_models("barrel", agreed=True)
+    b._on_pick(1)
+    assert "tapped option 1 (Barrel_01)" in notices[0] and "Downloaded Barrel_01" in notices[1]
+    assert (tmp_path / "props" / "downloads" / "polyhaven" / "Barrel_01" / "Barrel_01.gltf").is_file()
+    b._on_pick(0)
+    assert "none of the options" in notices[-1] and b.online.results == []
+
+
+def test_the_pick_watcher_ignores_old_picks_and_reacts_to_new_ones(tmp_path, fake, monkeypatch):
+    import threading
+    import time as _time
+
+    from alfred.interface import board as board_mod
+    b = _board(tmp_path, fake)
+    picked = []
+    monkeypatch.setattr(b, "_on_pick", picked.append)
+    states = iter([{"picked": {"n": 2, "id": 100}}, {"picked": {"n": 2, "id": 100}}, {"picked": None}, {"picked": {"n": 3, "id": 250}},
+                   {"picked": {"n": 3, "id": 250}}])
+    last = {}
+
+    class R:
+        def __init__(self, d):
+            self.d = d
+
+        def json(self):
+            return self.d
+
+    def fake_get(url, timeout=0):
+        last.update(next(states, last))
+        return R(dict(last))
+    monkeypatch.setattr(board_mod.httpx, "get", fake_get)
+    monkeypatch.setattr(b._stop, "wait", lambda t: _time.sleep(0.01) or False)
+    th = threading.Thread(target=b._watch_picks, daemon=True)
+    th.start()
+    _time.sleep(0.4)
+    b._stop.wait = lambda t: True
+    th.join(2)
+    assert picked == [3]                                       # the pick that was already there when the board opened is old news
 
 
 def test_tool_dispatch_reaches_the_new_tools(tmp_path, fake):
-    b = Board(tmp_path, tmp_path / "props", http=httpx.Client(transport=httpx.MockTransport(fake)))
-    assert "Barrel_01" in call_interface_tool(b, "search_models", {"query": "barrel"})
+    b = _board(tmp_path, fake)
+    assert "ask the user first" in call_interface_tool(b, "search_models", {"query": "barrel"})
+    assert "Barrel_01" in call_interface_tool(b, "search_models", {"query": "barrel", "agreed": True})
     assert "Downloaded Barrel_01" in call_interface_tool(b, "download_model", {"number": 1})
     assert "isn't available" in call_interface_tool(None, "search_models", {"query": "x"})

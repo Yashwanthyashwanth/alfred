@@ -6,6 +6,9 @@ Newest first. Every user-visible change gets a line here in the same commit.
 
 | Change | Area |
 | --- | --- |
+| Fixes from the logs: no more phantom camera on/off (30 unprompted pairs in two days); no Chrome warning bar; a photo while the board is open saves the board's view; `take_screenshot`; Gemini busy is retried, falls back to a second model and no longer blames Blender; Alfred asks before searching online; it no longer invents gestures | Live, interface |
+| Board option cards: laid out in a clean column, pick by pinch-tap, mouse click or number, "None of these" dismisses | Interface |
+| Photo to 3D with TripoSR built and unit-tested, switched off until a real GPU run (weights still downloading) | Interface |
 | "Open interface": the hand-tracked 3D board (barehands) opens full screen, Alfred minimises, sees it and puts props and cards on it by voice; ring shows Alfred's state | Interface |
 | Make 3D models on request: Gemini writes a Blender script, Blender builds it headless (about 6 s), the .glb opens on the board; checked scripts only | Interface |
 | Free 3D props online: Alfred asks, searches Sketchfab and Poly Haven, shows 4 options with licence on the board, downloads your pick (credits recorded) | Interface |

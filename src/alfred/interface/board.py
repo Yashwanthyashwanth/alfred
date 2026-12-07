@@ -1,0 +1,559 @@
+"""The hand-controlled board ("Alfred, open interface").
+
+Runs barehands (https://github.com/jaredrhod/barehands, AGPL-3.0, (c) Jared Rhodenizer) as a
+separate program: a small local web server plus a Chrome page that tracks your hands through the
+webcam (Google MediaPipe) and shows 3D props and glass cards (three.js). Its code is downloaded
+into `interface/` on first use (git-ignored) and is never copied into Alfred, so Alfred itself stays
+under its own licence. Alfred only talks to it over localhost.
+
+Opening: minimise Alfred, release the webcam (Chrome needs it for hand tracking), start the server,
+open Chrome full screen, and share that window with Alfred, so Live sees your camera with the props
+on top. Closing undoes all of it.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import json
+import re
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import httpx
+
+from .blender_gen import BlenderGenerator
+from .models_online import OnlineModels
+from .samples import write_samples
+from .triposr_gen import PhotoTo3D
+
+REPO_URL = "https://github.com/jaredrhod/barehands"
+WINDOW_TITLES = ("alfred board", "barehands")   # the page's <title> (the Chrome app window's title): ours, or the original
+PAGE, ORIGINAL_PAGE = "alfred-stage.html", "stage.html"
+# The visible "barehands / by jaredrhod" labels, swapped for Alfred's name in a COPY of the page. The original
+# file, its copyright header and the LICENSE stay untouched in the downloaded folder.
+BRANDING = [
+    ("<title>barehands</title>", "<title>Alfred board</title>"),
+    ('BAREHANDS<br><span style="color:#a8d8cf;font-size:12px;letter-spacing:0.22em">by jaredrhod</span><br>', "ALFRED<br>"),
+    ('toast("barehands v1.0", 2000);', 'toast("Alfred board", 2000);'),
+    ("BAREHANDS NEEDS ITS SERVER", "THE BOARD NEEDS ITS SERVER"),
+]
+OPTIONS_JS = r"""
+// ---- Alfred: option cards (search results). Laid out in a clean column, picked by pinch-tap or mouse click, and a
+// "None of these" card. Cards are titled "1. Name" ... and "None of these"; the choice goes to Alfred in the /state
+// heartbeat as `picked`, and Alfred removes the other cards (they also recede here at once).
+(function alfredOptions() {
+  const css = document.createElement("style");
+  css.textContent = ".card.picked{border-color:#ffe08a!important;box-shadow:0 0 44px rgba(255,224,138,.6)!important}" +
+                    ".card.alfred-option{cursor:pointer}";
+  document.head.appendChild(css);
+  const numOf = (it) => {
+    const t = (it.def && it.def.title) || "";
+    const m = /^(\d{1,2})\. /.exec(t);
+    return m ? +m[1] : (/^None of these/.test(t) ? 0 : -1);
+  };
+  const opts = () => items.filter(i => i.type === "card" && i.el.isConnected && !(i.anim && i.anim.k === "out") && numOf(i) >= 0);
+  let laid = "";
+  setInterval(() => {
+    const rs = opts().sort((a, b) => (numOf(a) || 99) - (numOf(b) || 99));
+    const key = rs.map(r => r.id).join(",");
+    if (!rs.length || key === laid) return;
+    laid = key;
+    const W = innerWidth, H = innerHeight, gap = 14;
+    const cw = Math.max(480, ...rs.map(r => r.el.offsetWidth || 0));
+    const hs = rs.map(r => (r.el.offsetHeight || 120));
+    const column = (h) => h.reduce((s, v) => s + v + gap, -gap);
+    const two = column(hs) > H * 0.84 && W > 1500;                       // a second column only when it can fit
+    const per = two ? Math.ceil(rs.length / 2) : rs.length;
+    const x2 = W - cw / 2 - 40, xs = two ? [x2 - cw - 20, x2] : [x2];
+    xs.forEach((x, c) => {
+      const part = rs.slice(c * per, (c + 1) * per), ph = part.map(r => r.el.offsetHeight || 120);
+      let y = Math.max(20, (H - column(ph)) / 2);
+      part.forEach((r, i) => {
+        r.x = x; r.y = y + ph[i] / 2; y += ph[i] + gap;
+        r.el.classList.add("alfred-option");
+        r.anim = { k: "in", t: 0 }; r.el.style.opacity = "0.05";
+      });
+    });
+  }, 250);
+  window.__alfredTap = function (c) {                                      // quick pinch-tap or mouse click on a card
+    const n = numOf(c);
+    if (n < 0 || (window.__alfredPick && window.__alfredPick.done !== true && Date.now() - window.__alfredPick.id < 800)) return;
+    window.__alfredPick = { n, title: c.def.title, id: Date.now() };
+    opts().forEach(o => {
+      if (o === c && n > 0) {
+        o.el.classList.add("picked");
+        const p = o.el.querySelector("p"); if (p) p.textContent = "Selected - downloading...";
+      } else killItem(o);
+    });
+  };
+  document.addEventListener("click", (e) => {
+    const el = e.target && e.target.closest && e.target.closest(".card");
+    const it = el && items.find(i => i.el === el);
+    if (it) window.__alfredTap(it);
+  });
+})();
+"""
+
+# Exact upstream text -> the same text plus Alfred's hooks. Anything not found is skipped (picking by voice still works).
+FEATURES = [
+    ("  const st = {\n    cursors:", "  const st = {\n    picked: window.__alfredPick || null,\n    cursors:"),
+    ("      if (tMs < 300 && tTrav < 26) openPanel(c);\n    }\n",
+     "      if (tMs < 300 && tTrav < 26) openPanel(c);\n    }\n"
+     "    if (c.type === \"card\" && !c.def.file && !pullFresh && window.__alfredTap) {      // Alfred: option cards\n"
+     "      const aMs = performance.now() - (cur.grabT || 0);\n"
+     "      const aTrav = Math.hypot(cur.x - (c.tapX || cur.x), cur.y - (c.tapY || cur.y));\n"
+     "      if (aMs < 300 && aTrav < 26) window.__alfredTap(c);\n    }\n"),
+    ("}\n</script>\n</body>", "}\n" + OPTIONS_JS + "</script>\n</body>"),
+]
+MODIFIED_NOTICE = ("<!-- Modified by Alfred: the visible product name and credit line on the loading screen are replaced; "
+                   "everything else is the original stage.html. barehands, Copyright (C) 2026 Jared Rhodenizer, "
+                   "AGPL-3.0-or-later (see the header above and LICENSE). Source: " + REPO_URL + " -->")
+
+
+def brand_page(html: str) -> str:
+    """Alfred's name on the board's loading screen, window title and toast. Strings that aren't found (the
+    upstream page changed) are skipped, so a new barehands version can't break the board."""
+    for old, new in BRANDING + FEATURES:
+        html = html.replace(old, new)
+    m = re.match(r"\s*<!doctype[^>]*>", html, re.IGNORECASE)
+    cut = m.end() if m else 0
+    return html[:cut] + "\n" + MODIFIED_NOTICE + html[cut:]
+PROP_IMAGES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".webm"}
+PROP_MODELS = {".glb", ".gltf"}
+SW_MINIMIZE, SW_RESTORE = 6, 9
+
+INTERFACE_TOOLS = [
+    ("open_interface", "Open the full-screen hand-tracked 3D board (minimises Alfred; you can see it).", {}, []),
+    ("close_interface", "Close the board and bring Alfred back.", {}, []),
+    ("search_models", "Search free online 3D model sites, only after the user said yes to looking online.",
+     {"query": ("STRING", "what model to look for, e.g. 'ferrari' or 'oak chair'"),
+      "agreed": ("BOOLEAN", "true only once the user has said yes to looking online")}, ["query"]),
+    ("download_model", "Download one of the search results into the props folder, by its number, and show it.",
+     {"number": ("INTEGER", "the result number the user picked")}, ["number"]),
+    ("make_model", "Make a new 3D model from a description (Blender, about a minute) when none can be found.",
+     {"description": ("STRING", "what to make, e.g. 'a wooden stool' or 'a toy robot'"),
+      "name": ("STRING", "short file name, optional")}, ["description"]),
+    ("board", "Put things on the open board, or look at it.",
+     {"action": ("STRING", "props (list), show (a prop), card, explode, assemble, clear, reset, look"),
+      "name": ("STRING", "prop file name, for show"),
+      "title": ("STRING", "card title"), "text": ("STRING", "card text")}, ["action"]),
+]
+# Photo to 3D (TripoSR) is built and unit-tested but stays off until it has had a real run on the GPU, which needs its
+# 1.6 GB weights; flip this on after that run.
+PHOTO_TO_MODEL = False
+PHOTO_TOOL = ("photo_to_model", "Turn a picture into a 3D model on the GPU (a picture name, or camera for a snapshot now).",
+              {"picture": ("STRING", "picture file name, or camera"), "name": ("STRING", "short name, optional")}, ["picture"])
+if PHOTO_TO_MODEL:
+    INTERFACE_TOOLS.append(PHOTO_TOOL)
+INTERFACE_TOOL_NAMES = {n for n, *_ in INTERFACE_TOOLS} | {PHOTO_TOOL[0]}
+INTERFACE_PROMPT = """
+
+The board is a full-screen space where {user} moves 3D props and cards with their hands; when open you see it \
+(camera plus props) as your screen share. Gestures: pinch (thumb and index) and drag moves; hold still ~1 s to rotate in 3D; \
+two hands scale; clap clears; a quick pinch taps. Use the board tool to put things on it. If a prop isn't there, ask {user} whether to look online \
+before search_models; download_model only the number they pick. If nothing online fits, offer make_model."""
+INTERFACE_PROMPT_PHOTO = " photo_to_model turns a picture or camera snapshot into a model."
+if PHOTO_TO_MODEL:
+    INTERFACE_PROMPT += INTERFACE_PROMPT_PHOTO
+
+
+def _squash(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", (s or "").lower())
+
+
+NONE_TITLE = "None of these"
+
+
+class Board:
+    def __init__(self, root: Path, props_dir: Path, port: int = 8794, ref: str = "eb23bed",
+                 display=None, on_share=None, release_camera=None, restore_camera=None, ring_state=None,
+                 on_action=None, max_faces: int = 150_000, max_download_mb: float = 120.0, http=None,
+                 generate_model: str = "gemini-3.5-flash-lite", blender_path: str = "", api_key_env: str = "GEMINI_API_KEY", usage=None,
+                 generator=None, on_notice=None, photo=None, find_picture=None, camera_frame=None, pause_gpu=None,
+                 resume_gpu=None):
+        self.root = Path(root)                       # interface/  (git-ignored)
+        self.dir = self.root / "barehands"
+        self.profile = self.root / "chrome-profile"
+        self.props_dir = Path(props_dir)
+        self.port = port
+        self.ref = ref
+        self.display = display                       # DisplayClient: its window is minimised too
+        self.on_share = on_share or (lambda share: None)        # hands the board's ScreenShare to the app
+        self.release_camera = release_camera or (lambda: None)
+        self.restore_camera = restore_camera or (lambda: None)
+        self.ring_state = ring_state or (lambda: "idle")
+        self.on_action = on_action or (lambda text: None)
+        self.on_notice = on_notice or (lambda text: None)       # tells Live something happened on the board (a card was picked)
+        self.online = OnlineModels(self.props_dir, max_faces, max_download_mb, http)
+        self.generator = generator or BlenderGenerator(self.props_dir, generate_model, blender_path, api_key_env, usage)
+        self.photo = photo or PhotoTo3D(self.root, self.props_dir, find_picture, camera_frame, pause_gpu, resume_gpu,
+                                        on_notice=lambda text: self.on_notice(text))
+        self.server: subprocess.Popen | None = None
+        self.browser: subprocess.Popen | None = None
+        self.is_open = False
+        self.page = ORIGINAL_PAGE
+        self._minimised: list[int] = []
+        self._display_minimised = False
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+
+    # ---- install and config ----------------------------------------------------------------
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+    def installed(self) -> bool:
+        return (self.dir / "server.py").is_file()
+
+    def install(self) -> None:
+        """Download barehands on first use (code only; ~a few MB), pinned to a known commit."""
+        if self.installed():
+            return
+        self.root.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "clone", "--quiet", REPO_URL, str(self.dir)], check=True, timeout=300,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if self.ref:
+            subprocess.run(["git", "-C", str(self.dir), "checkout", "--quiet", self.ref], check=True, timeout=60,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+    def write_page(self) -> str:
+        """Write the Alfred-branded copy of the board page and return the file name to open."""
+        src = self.dir / ORIGINAL_PAGE
+        try:
+            # bytes in, bytes out: line endings and every other character stay exactly as upstream wrote them
+            (self.dir / PAGE).write_bytes(brand_page(src.read_bytes().decode("utf-8")).encode("utf-8"))
+            exclude = self.dir / ".git" / "info" / "exclude"          # keep barehands' own git tree clean
+            if exclude.parent.is_dir() and PAGE not in exclude.read_text(encoding="utf-8", errors="ignore"):
+                with exclude.open("a", encoding="utf-8") as fh:
+                    fh.write(f"\n{PAGE}\n")
+            return PAGE
+        except OSError:
+            return ORIGINAL_PAGE
+
+    def write_config(self) -> None:
+        """Point the board at Alfred: its name, port and your props folder. Rewritten every time."""
+        self.props_dir.mkdir(parents=True, exist_ok=True)
+        write_samples(self.props_dir)                # three sample props, only into an empty folder
+        cfg = {"name": "Alfred", "port": self.port,
+               "orbs": [{"title": "Notes", "path": "sample-notes", "kind": "notes"},
+                        {"title": "Props", "path": str(self.props_dir), "kind": "media"}]}
+        (self.dir / "barehands.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+        (self.dir / "state").mkdir(exist_ok=True)
+
+    # ---- processes and windows ---------------------------------------------------------------
+
+    def _up(self) -> bool:
+        try:
+            return httpx.get(f"{self.url}/config", timeout=1).status_code == 200
+        except httpx.HTTPError:
+            return False
+
+    def _start_server(self) -> None:
+        if self._up():
+            return
+        self.server = subprocess.Popen([sys.executable, "server.py"], cwd=str(self.dir),
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        for _ in range(100):
+            if self._up():
+                return
+            time.sleep(0.1)
+        raise RuntimeError("the board's server didn't start")
+
+    @staticmethod
+    def chrome_path() -> str | None:
+        import os
+        for base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)"), os.environ.get("LOCALAPPDATA")):
+            if base:
+                p = Path(base) / "Google" / "Chrome" / "Application" / "chrome.exe"
+                if p.is_file():
+                    return str(p)
+        return None
+
+    def _launch_browser(self) -> None:
+        chrome = self.chrome_path()
+        if not chrome:
+            raise RuntimeError("Google Chrome isn't installed; the board needs it for hand tracking")
+        self.profile.mkdir(parents=True, exist_ok=True)
+        # its own profile (never your browsing). The first time Chrome asks to allow the camera and then remembers it for
+        # this page; the auto-accept flag is gone because it put an "unsupported command-line flag" warning bar on screen
+        self.browser = subprocess.Popen([chrome, f"--app={self.url}/{self.page}", "--start-fullscreen",
+                                         f"--user-data-dir={self.profile}", "--no-first-run", "--no-default-browser-check"])
+
+    @staticmethod
+    def _find_window(timeout: float = 20.0) -> tuple[int, str] | None:
+        from ..app.screen import list_windows
+        end = time.time() + timeout
+        while time.time() < end:
+            for w in list_windows(exclude_titles=()):
+                if w.title.lower().startswith(WINDOW_TITLES):
+                    return w.hwnd, w.title
+            time.sleep(0.4)
+        return None
+
+    def _minimise_alfred(self) -> None:
+        import win32gui
+        self._minimised = []
+        hwnd = win32gui.FindWindow(None, "Alfred")
+        if hwnd and win32gui.IsWindowVisible(hwnd) and not win32gui.IsIconic(hwnd):
+            ctypes.windll.user32.ShowWindowAsync(hwnd, SW_MINIMIZE)
+            self._minimised.append(hwnd)
+        self._display_minimised = False
+        if self.display is not None and self.display._alive():
+            try:
+                self.display.cmd("window", op="minimize")
+                self._display_minimised = True
+            except Exception:
+                pass
+
+    def _restore_alfred(self) -> None:
+        for hwnd in self._minimised:
+            ctypes.windll.user32.ShowWindowAsync(hwnd, SW_RESTORE)
+        self._minimised = []
+        if self._display_minimised and self.display is not None:
+            try:
+                self.display.cmd("window", op="restore")
+            except Exception:
+                pass
+        self._display_minimised = False
+
+    # ---- open and close ----------------------------------------------------------------------
+
+    def open(self) -> str:
+        with self._lock:
+            if self.is_open:
+                return "The board is already open."
+            fresh = not self.installed()
+            try:
+                self.install()
+            except (subprocess.SubprocessError, OSError) as e:
+                return f"I couldn't download the board software: {e}"
+            self.write_config()
+            self.page = self.write_page()
+            self.release_camera()                    # Chrome needs the webcam for hand tracking
+            try:
+                self._start_server()
+                self._launch_browser()
+            except RuntimeError as e:
+                self.restore_camera()
+                self._stop_processes()
+                return str(e)
+            found = self._find_window()
+            self._minimise_alfred()
+            self.is_open = True
+            self._stop.clear()
+            threading.Thread(target=self._ring_loop, daemon=True, name="board-ring").start()
+            threading.Thread(target=self._watch_picks, daemon=True, name="board-picks").start()
+            if found is None:
+                self.on_action("board opened (window not found to share)")
+                return "The board is open, but I couldn't find its window to share, so I can't see it yet."
+            from ..app.screen import ScreenShare
+            share = ScreenShare(found[0], found[1])
+            share.label = "board"
+            self.on_share(share)
+            self.on_action("opened the interface board")
+            return ("Board open and shared with me (sharing: board). If Chrome asks to use the camera, click Allow "
+                    "(only the first time); pinch to grab, two hands to scale." + (" First run: downloaded the board software." if fresh else ""))
+
+    def close(self) -> str:
+        with self._lock:
+            if not self.is_open:
+                return "The board isn't open."
+            self.is_open = False
+            self._stop.set()
+            self.on_share(None)
+            self._stop_processes()
+            self._restore_alfred()
+            self.restore_camera()
+            self.on_action("closed the interface board")
+            return "Board closed; Alfred is back."
+
+    def _stop_processes(self) -> None:
+        for p in (self.browser, self.server):
+            if p is not None and p.poll() is None:
+                p.terminate()
+        self.browser = self.server = None
+
+    # ---- the ring (Alfred's face on the board) --------------------------------------------------
+
+    def _ring_loop(self) -> None:
+        last = None
+        while not self._stop.wait(0.3):
+            try:
+                s = self.ring_state()
+                if s != last:
+                    (self.dir / "state" / "state").write_text(s, encoding="utf-8")
+                    last = s
+            except Exception:
+                pass
+
+    # ---- commands -----------------------------------------------------------------------------
+
+    def _post(self, cmd: dict) -> bool:
+        r = httpx.post(f"{self.url}/cmd", content=json.dumps(cmd), timeout=5,
+                       headers={"Content-Type": "application/json"})
+        return r.status_code == 204
+
+    def props(self) -> list[str]:
+        """Prop files (relative paths) in the props folder."""
+        def walk(node):
+            out = list(node.get("items", []))
+            for d in node.get("dirs", []):
+                out += walk(d)
+            return out
+        tree = httpx.get(f"{self.url}/props", timeout=5).json()
+        return walk(tree)
+
+    def find_prop(self, name: str) -> str | None:
+        """The prop a spoken name means ('engine v8' -> models/Engine_V8.glb): case, spaces and _ - . don't matter."""
+        names = self.props()
+        q = _squash(name)
+        if not q:
+            return None
+        exact = [p for p in names if _squash(Path(p).stem) == q or _squash(Path(p).name) == q]
+        part = [p for p in names if q in _squash(p)]
+        words = [w for w in re.findall(r"[a-z0-9]+", (name or "").lower()) if len(w) > 1]
+        every = [p for p in names if words and all(w in _squash(p) for w in words)]
+        return (exact or part or every or [None])[0]
+
+    def search_models(self, query: str, agreed: bool = False) -> str:
+        """Search the free model sites; when the board is open the results also appear on it as cards to pick from."""
+        if not agreed:
+            return (f"Not searched yet: ask the user first, e.g. \"There is no {query} in your props; shall I look online?\" "
+                    "and call search_models again with agreed=true after their yes.")
+        self._dismiss_options()
+        out = self.online.search(query)
+        if self.is_open and self.online.results:
+            try:
+                for r in self.online.results:
+                    self._post({"a": "add_card", "title": f"{r.n}. {r.title}", "body": r.line().split(" - ", 1)[1]})
+                self._post({"a": "add_card", "title": NONE_TITLE, "body": "Tap this, or say \"none\", to dismiss the options"})
+            except httpx.HTTPError:
+                pass
+            out += "\nThey are on the board: the user can tap one, or say its number, or say none."
+        return out
+
+    def download_model(self, number: int) -> str:
+        """Download result `number` (0 = none of these), show it, and clear the option cards."""
+        number = int(number)
+        if number == 0:
+            self._dismiss_options()
+            self.online.results = []
+            return "Dismissed the options; nothing was downloaded."
+        rel, msg = self.online.download(number)
+        self._dismiss_options()
+        if rel:
+            self.on_action(f"downloaded {rel}")
+            msg += " " + (self.command("show", name=rel) if self.is_open else "Open the interface to see it.")
+        return msg
+
+    def _dismiss_options(self) -> None:
+        """Send the option cards away (the board's own 'ripped away' animation); harmless if they are already gone."""
+        if not self.is_open:
+            return
+        titles = [f"{r.n}. {r.title}" for r in self.online.results] + [NONE_TITLE]
+        for t in titles:
+            try:
+                self._post({"a": "yank", "title": t})
+            except httpx.HTTPError:
+                return
+
+    def _watch_picks(self) -> None:
+        """While the board is open: notice a card picked by pinch-tap or mouse click (the page reports it as `picked`)."""
+        seen = None
+        while not self._stop.wait(0.5):
+            try:
+                st = httpx.get(f"{self.url}/state", timeout=2).json()
+            except (httpx.HTTPError, ValueError):
+                continue
+            pick = st.get("picked") if isinstance(st, dict) else None
+            pid = int(pick["id"]) if isinstance(pick, dict) and "id" in pick else 0
+            if seen is None:                       # whatever was picked before we started watching is old news
+                seen = pid
+                continue
+            if pid > seen:
+                seen = pid
+                try:
+                    self._on_pick(int(pick["n"]))
+                except Exception as e:             # a failed download must not stop the watcher
+                    self.on_notice(f"Picking that option failed: {e}")
+
+    def _on_pick(self, n: int) -> None:
+        if n == 0:
+            self.online.results = []
+            self.on_notice("The user chose none of the options, so nothing was downloaded. Ask what they would like instead.")
+            return
+        title = next((r.title for r in self.online.results if r.n == n), f"option {n}")
+        self.on_notice(f"The user tapped option {n} ({title}) on the board; downloading it now.")
+        msg = self.download_model(n)
+        self.on_notice(msg)
+    def make_model(self, description: str, name: str = "") -> str:
+        """Make a model with Blender; shown on the board straight away when it is open."""
+        rel, msg = self.generator.make(description, name)
+        if rel:
+            self.on_action(f"made model {rel}")
+            msg += " " + (self.command("show", name=rel) if self.is_open else "Open the interface to see it.")
+        return msg
+
+    def photo_to_model(self, picture: str, name: str = "") -> str:
+        """A picture (or camera snapshot) to a 3D model with TripoSR; shown on the board straight away when it is open."""
+        rel, msg = self.photo.make(picture, name)
+        if rel:
+            self.on_action(f"made model from a picture {rel}")
+            msg += " " + (self.command("show", name=rel) if self.is_open else "Open the interface to see it.")
+        return msg
+
+    def command(self, action: str, name: str = "", title: str = "", text: str = "") -> str:
+        if not self.is_open:
+            return "The board isn't open. Open it first."
+        action = action.lower().strip()
+        if action == "props":
+            items = self.props()
+            return ("Props: " + ", ".join(items[:40])) if items else f"No props yet; drop .glb/.gltf models or pictures in {self.props_dir}."
+        if action == "look":
+            try:
+                st = httpx.get(f"{self.url}/state", timeout=5).text
+            except httpx.HTTPError as e:
+                return f"I couldn't read the board: {e}"
+            return f"Board state: {st[:1500]}"
+        if action == "show":
+            rel = self.find_prop(name)
+            if not rel:
+                return (f"I couldn't find a prop called {name!r}. Use action props to list them, or ask whether to look "
+                    "online for it (search_models).")
+            kind = "hand" if Path(rel).suffix.lower() in PROP_MODELS else "add_img"
+            ok = self._post({"a": kind, "src": rel})
+            self.on_action(f"board: showed {rel}")
+            return f"Showing {rel} on the board." if ok else f"The board refused {rel}."
+        if action == "card":
+            ok = self._post({"a": "add_card", "title": title or "Alfred", "body": text})
+            return "Card added." if ok else "The board refused the card."
+        if action in ("explode", "assemble", "clear", "reset"):
+            ok = self._post({"a": action})
+            return f"Board: {action}." if ok else f"The board refused {action}."
+        return f"unknown board action {action}"
+
+
+def call_interface_tool(board: Board | None, name: str, args: dict) -> str:
+    if board is None:
+        return "The board isn't available in this session."
+    try:
+        if name == "open_interface":
+            return board.open()
+        if name == "close_interface":
+            return board.close()
+        if name == "search_models":
+            return board.search_models(str(args.get("query", "")), bool(args.get("agreed", False)))
+        if name == "photo_to_model":
+            return board.photo_to_model(str(args.get("picture", "")), str(args.get("name", "")))
+        if name == "make_model":
+            return board.make_model(str(args.get("description", "")), str(args.get("name", "")))
+        if name == "download_model":
+            return board.download_model(int(args.get("number", 0)))
+        return board.command(**{k: str(v) for k, v in args.items() if k in ("action", "name", "title", "text")})
+    except Exception as e:
+        return f"{name} failed: {e}"

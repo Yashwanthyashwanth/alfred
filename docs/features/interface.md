@@ -26,7 +26,8 @@ How it works: `interface/board.py` downloads barehands into `interface\` on firs
 git-ignored, pinned to `interface.ref`), writes its config (name Alfred, port, your props folder),
 starts its small local server and opens a copy of `stage.html` with Alfred's name instead of barehands' on the loading
 screen (the original and its licence stay untouched), in its own Chrome window (a separate profile, full
-screen, camera allowed automatically because it is our own page). Alfred's webcam capture is stopped
+screen). The first time, Chrome asks to use the camera: click Allow once, and it remembers (there is no auto-accept
+flag any more, because Chrome puts a warning bar on screen for it). Alfred's webcam capture is stopped
 first, since Chrome needs the camera for hand tracking; it comes back when you close the board. The
 board window is shared with Live automatically (the Screen handover card shows **sharing: board**), so
 Alfred sees your camera with the props on top at 1 frame a second. Seeing is not controlling: mouse
@@ -39,14 +40,20 @@ Models in a `holo` subfolder render as a blue hologram wireframe. Export from Bl
 **Online props.** If a prop isn't in your folder, Alfred asks "shall I look online?". On a yes it searches
 **Sketchfab** (huge; search is open, downloads need your free API token as `SKETCHFAB_TOKEN` in `.env`, which you
 add yourself, never in chat) and **Poly Haven** (CC0, no account), and says the top 4 aloud and, if the board is open,
-puts them on it as cards: name, faces, size, licence, author. You pick by saying the number ("download two"); pinching
-a card doesn't choose yet. Only that one is downloaded, into `Pictures\alfred-props\downloads\<site>\<model>\`
+puts them on it as cards: name, faces, size, licence, author. The cards stand in a clean column on the right (never on
+top of each other) with a **None of these** card at the end. Pick one by **pinching it (a quick tap)**, **clicking it**
+or **saying its number** ("download two"); say "none", tap **None of these**, or just carry on to dismiss them. The
+other cards go away when you pick, the chosen one lights up while it downloads, and Alfred is told what you picked.
+(Tested with a real Chrome: layout, mouse click and dismissal; the pinch-tap uses the board's own tap code, patched in
+the same way, and is not tested with a real hand.) Alfred always asks "shall I look online?" first; it can't search
+until you say yes. Only the picked model is downloaded, into `Pictures\alfred-props\downloads\<site>\<model>\`
 (a `.glb`, or a `.gltf` with its files), and it opens on the board at once. Next time it is just a prop you have
 ("show the ferrari"). Models over `interface.max_faces` (150,000) or `interface.max_download_mb` (120) are skipped.
 Every download gets a `credit.json` beside it and a line in `props\CREDITS.md` (title, author, licence, link), since
 most licences, CC-BY included, ask for credit; some are non-commercial, and the card says which. Downloads are checked
-(HTTPS only, Poly Haven's checksums, no files that aren't model files, nothing outside the folder). Not built yet:
-Poly Pizza (needs its own key and I couldn't verify its API) and making models on your GPU.
+(HTTPS only, Poly Haven's checksums, no files that aren't model files, nothing outside the folder). Not built:
+Poly Pizza (needs its own key and I couldn't verify its API).
+
 **Making models.** If nothing online fits, Alfred offers to make one: "make me a toy robot", "a wooden stool with a
 drawer". Gemini Flash-Lite writes a Blender Python script from your description (one call, a second only if the first
 script fails), Alfred checks the script, and Blender runs it headless (no window, about 3 s) and exports a `.glb` to
@@ -58,14 +65,26 @@ tools, not for organic or detailed things. The script is model-written code, so 
 (only `bpy`, `bmesh`, `mathutils`, `math`, `random`; nothing that opens files, the network, processes or Blender's
 settings) and it runs in a separate Blender process with a 120 s limit in a temporary folder. The check is a filter, not a
 sandbox; it is aimed at mistakes and the obvious tricks, which suits a script written for your own request. Needs
-Blender (the Store app, a normal install or PATH; `interface.blender_path` if it is elsewhere). Picture-to-3D on the GPU
-(TripoSR) is not built; this needs no big download.
+Blender (the Store app, a normal install or PATH; `interface.blender_path` if it is elsewhere). If Gemini is busy (503)
+Alfred retries, then tries `gemini-3.5-flash`, and only then says so.
+
+**Photo to 3D (TripoSR), built but switched off.** `interface/triposr_gen.py` turns one picture (a file you name, or a
+camera snapshot) into one solid, vertex-coloured `.glb` on your GPU with [TripoSR](https://github.com/VAST-AI-Research/TripoSR)
+(MIT; Stability AI and Tripo AI). It runs in its own process (`triposr_run.py`), needs about 6 GB of GPU memory, pauses
+Alfred's face and object tracking meanwhile, and uses a scikit-image stand-in for `torchmcubes` (no Windows wheel). Its code
+(small) and weights (1.6 GB, from Hugging Face) are downloaded once into `interface\` (git-ignored); a picture with a
+background also fetches the small `silueta` cut-out model (43 MB) the first time. The packages (`omegaconf`, `trimesh`,
+`rembg`, `scikit-image`) are in the `app` extra and left torch 2.11 and transformers 4.46 alone (checked with a dry run).
+It is covered by unit tests with a fake GPU run. **It has not had a real run yet** (the weights download at about
+0.3 MB/s on this connection), so the `photo_to_model` tool is off (`PHOTO_TO_MODEL = False` in `board.py`) until it has
+produced a model that looks right and stands upright. It makes one solid piece, so "explode" doesn't apply; the Blender
+models are the ones that come apart.
 Settings: `[interface]` in [configuration](../configuration.md). Limits: needs Google Chrome, an
 internet connection the first time (the hand-tracking and 3D code load from public CDNs), and a webcam
 only one program can use at a time, so Alfred's own camera is off while the board is open. Alfred
 sees the board at 1 frame a second, so fast flicks blur even though your hands are tracked at full
 speed. Privacy: [privacy](../privacy.md). Why separate: [decision 0006](../decisions/0006-board-runs-separately.md).
 
-Manual check: say "open interface", allow nothing (the camera is auto-allowed), pinch the sample note
+Manual check: say "open interface" (click Allow if Chrome asks for the camera), pinch the sample note
 orb, say "show the engine model", ask "what do you see?", then "close interface" and check the Camera
 card is back on.

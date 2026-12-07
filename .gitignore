@@ -14,6 +14,7 @@ config.toml
 # personal data and downloaded models never go to git
 data/
 models/
-interface/
+# the downloaded board, TripoSR and its weights: the repo-root folder only, NOT the source package src/alfred/interface
+/interface/
 *.onnx
 *.bin

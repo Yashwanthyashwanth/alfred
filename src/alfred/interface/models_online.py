@@ -1,0 +1,260 @@
+"""Find and download free 3D models for the board.
+
+Sources: Sketchfab (huge; search is open, downloads need your free API token in `.env` as SKETCHFAB_TOKEN)
+and Poly Haven (CC0, no account). Nothing is downloaded until a result is picked by number. Every download is
+saved under `<props>/downloads/<source>/<model>/` with a `credit.json` next to it and a line in
+`<props>/CREDITS.md` (title, author, licence, link), because most licences ask for credit.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import time
+import zipfile
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import httpx
+
+USER_AGENT = "Alfred-personal-assistant/1.0"
+SKETCHFAB = "https://api.sketchfab.com/v3"
+POLYHAVEN = "https://api.polyhaven.com"
+TOKEN_ENV = "SKETCHFAB_TOKEN"
+STOP = {"a", "an", "the", "of", "and", "for", "me", "model", "3d", "some", "please", "my", "to", "make", "show", "find"}
+ALLOWED_EXT = {".gltf", ".glb", ".bin", ".jpg", ".jpeg", ".png", ".webp", ".ktx2", ".txt", ".md"}
+
+
+@dataclass
+class Result:
+    n: int
+    source: str                     # "sketchfab" | "polyhaven"
+    id: str
+    title: str
+    author: str
+    license: str
+    faces: int
+    size_mb: float
+    page: str                       # the model's web page, for credit
+    meta: dict = field(default_factory=dict)
+
+    def line(self) -> str:
+        size = (f", {self.size_mb:.0f} MB" if self.size_mb >= 1 else ", under 1 MB") if self.size_mb else ""
+        return f"{self.n}. {self.title} - {self.faces:,} faces{size}, {self.license}, by {self.author} ({self.source})"
+
+
+def slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:40] or "model"
+
+
+def _words(query: str) -> list[str]:
+    out = []
+    for w in re.findall(r"[a-z0-9]+", query.lower()):
+        if w not in STOP and len(w) > 1:
+            out.append(w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w)
+    return out
+
+
+class OnlineModels:
+    def __init__(self, props_dir: Path, max_faces: int = 150_000, max_mb: float = 120.0, client: httpx.Client | None = None):
+        self.props_dir = Path(props_dir)
+        self.max_faces = max_faces
+        self.max_mb = max_mb
+        self.http = client or httpx.Client(timeout=30, follow_redirects=True, headers={"User-Agent": USER_AGENT})
+        self.results: list[Result] = []
+        self._ph: tuple[float, dict] | None = None
+
+    # ---- search ---------------------------------------------------------------------------------------
+
+    @staticmethod
+    def token() -> str:
+        return os.environ.get(TOKEN_ENV, "").strip()
+
+    def _polyhaven_assets(self) -> dict:
+        if self._ph is None or time.time() - self._ph[0] > 3600:
+            r = self.http.get(f"{POLYHAVEN}/assets", params={"t": "models"})
+            r.raise_for_status()
+            self._ph = (time.time(), r.json())
+        return self._ph[1]
+
+    def _search_polyhaven(self, query: str, limit: int) -> list[Result]:
+        words = _words(query)
+        if not words:
+            return []
+        scored = []
+        for aid, a in self._polyhaven_assets().items():
+            name = f"{aid} {a.get('name', '')}".lower()
+            tags = " ".join(a.get("tags", []) + a.get("categories", [])).lower()
+            score = sum(2 * bool(re.search(rf"\b{re.escape(w)}", name)) + bool(re.search(rf"\b{re.escape(w)}", tags)) for w in words)
+            if score >= 2 * len(words) - (len(words) > 1):          # every word at least in the name, or nearly
+                scored.append((score, a.get("download_count", 0), aid, a))
+        scored.sort(key=lambda s: (-s[0], -s[1]))
+        return [Result(0, "polyhaven", aid, a.get("name", aid), ", ".join(a.get("authors", {})) or "Poly Haven", "CC0 (public domain)",
+                       int(a.get("polycount", 0)), 0.0, f"https://polyhaven.com/a/{aid}") for _, _, aid, a in scored[:limit]]
+
+    def _search_sketchfab(self, query: str, limit: int) -> list[Result]:
+        r = self.http.get(f"{SKETCHFAB}/search", params={"type": "models", "q": query, "downloadable": "true", "count": limit * 3,
+                                                          "max_face_count": self.max_faces})
+        r.raise_for_status()
+        out = []
+        for m in r.json().get("results", []):
+            glb = (m.get("archives") or {}).get("glb") or (m.get("archives") or {}).get("gltf") or {}
+            mb = (glb.get("size") or 0) / 1e6
+            if (mb and mb > self.max_mb) or not m.get("faceCount"):       # too big, or no real mesh (0 faces)
+                continue
+            out.append(Result(0, "sketchfab", m["uid"], m.get("name", "model"), (m.get("user") or {}).get("displayName") or "unknown",
+                              (m.get("license") or {}).get("label", "licence unknown"), int(m.get("faceCount") or 0), mb,
+                              m.get("viewerUrl", f"https://sketchfab.com/3d-models/{m['uid']}")))
+            if len(out) >= limit:
+                break
+        return out
+
+    def search(self, query: str, limit: int = 4) -> str:
+        """Top results from both sites (numbered); the numbers are what download() takes."""
+        found: list[Result] = []
+        notes = []
+        try:
+            found += self._search_polyhaven(query, 1)             # CC0 and needs no account: first, when it has the thing
+        except (httpx.HTTPError, ValueError):
+            notes.append("Poly Haven didn't answer")
+        try:
+            found += self._search_sketchfab(query, limit - len(found))
+        except (httpx.HTTPError, ValueError):
+            notes.append("Sketchfab didn't answer")
+        if len(found) < limit:
+            try:
+                more = [r for r in self._search_polyhaven(query, limit) if r.id not in {x.id for x in found}]
+                found += more[: limit - len(found)]
+            except (httpx.HTTPError, ValueError):
+                pass
+        for i, r in enumerate(found[:limit], 1):
+            r.n = i
+        self.results = found[:limit]
+        if not self.results:
+            return f"I found no free downloadable models for {query!r}" + (f" ({'; '.join(notes)})." if notes else ".")
+        out = "Free models found:\n" + "\n".join(r.line() for r in self.results)
+        if any(r.source == "sketchfab" for r in self.results) and not self.token():
+            out += f"\n(Sketchfab downloads need your free API token as {TOKEN_ENV} in Alfred's .env file; Poly Haven works without one.)"
+        return out + "\nTell me which number to download."
+
+    # ---- download -------------------------------------------------------------------------------------
+
+    def download(self, n: int) -> tuple[str, str]:
+        """Download result `n`. Returns (path relative to the props folder or '', message for the user)."""
+        pick = next((r for r in self.results if r.n == int(n)), None)
+        if pick is None:
+            return "", "There is no such result; search first, then pick one of the numbers."
+        try:
+            rel = self._polyhaven(pick) if pick.source == "polyhaven" else self._sketchfab(pick)
+        except PermissionError as e:
+            return "", str(e)
+        except (httpx.HTTPError, OSError, ValueError, KeyError, zipfile.BadZipFile) as e:
+            return "", f"The download failed: {e}"
+        self._credit(pick, rel)
+        return rel, f"Downloaded {pick.title} ({pick.license}, by {pick.author}) to {rel}."
+
+    def _fetch(self, url: str, dest: Path, limit_bytes: int, md5: str = "") -> int:
+        if not url.startswith("https://"):
+            raise ValueError("refusing a non-https download")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        h, got = hashlib.md5(), 0
+        tmp = dest.with_suffix(dest.suffix + ".part")
+        try:
+            with self.http.stream("GET", url) as r:
+                r.raise_for_status()
+                with tmp.open("wb") as fh:
+                    for chunk in r.iter_bytes(1 << 16):
+                        got += len(chunk)
+                        if got > limit_bytes:
+                            raise PermissionError(f"That model is bigger than my {self.max_mb:.0f} MB limit.")
+                        h.update(chunk)
+                        fh.write(chunk)
+            if md5 and h.hexdigest() != md5:
+                raise ValueError(f"checksum mismatch for {dest.name}")
+            tmp.replace(dest)
+        finally:
+            tmp.unlink(missing_ok=True)
+        return got
+
+    def _polyhaven(self, r: Result) -> str:
+        files = self.http.get(f"{POLYHAVEN}/files/{r.id}")
+        files.raise_for_status()
+        gltf = files.json()["gltf"]
+        def parts_of(res: str):
+            e = gltf[res]["gltf"]
+            return [(e["url"], f"{r.id}.gltf", e.get("md5", ""), e.get("size", 0))] + [
+                (v["url"], rel, v.get("md5", ""), v.get("size", 0)) for rel, v in e.get("include", {}).items()]
+        # the sharper 2k textures when they are a reasonable size, else 1k (or whatever the smallest is)
+        order = [k for k in ("2k", "1k") if k in gltf] + [k for k in gltf if k not in ("2k", "1k")]
+        res = next((k for k in order if sum(p[3] for p in parts_of(k)) <= self.max_mb * 0.5e6), order[-1] if order else "")
+        parts = parts_of(res)
+        total = sum(p[3] for p in parts)
+        if total > self.max_mb * 1e6:
+            raise PermissionError(f"That model is {total / 1e6:.0f} MB, over my {self.max_mb:.0f} MB limit.")
+        folder = self.props_dir / "downloads" / "polyhaven" / r.id
+        for url, rel, md5, _ in parts:
+            target = (folder / rel).resolve()
+            if folder.resolve() not in target.parents:
+                raise ValueError("unsafe file path in the download")
+            self._fetch(url, target, int(self.max_mb * 1e6), md5)
+        return (folder / f"{r.id}.gltf").relative_to(self.props_dir).as_posix()
+
+    def _sketchfab(self, r: Result) -> str:
+        token = self.token()
+        if not token:
+            raise PermissionError(f"Sketchfab needs your free API token: add {TOKEN_ENV}=... to Alfred's .env file "
+                                  "(sketchfab.com > Settings > Password & API), restart Alfred, and ask again. "
+                                  "A Poly Haven model downloads without one.")
+        info = self.http.get(f"{SKETCHFAB}/models/{r.id}/download", headers={"Authorization": f"Token {token}"})
+        if info.status_code in (401, 403):
+            raise PermissionError("Sketchfab refused the token or this model isn't downloadable with it.")
+        info.raise_for_status()
+        data = info.json()
+        kind = "glb" if data.get("glb") else "gltf"
+        url = data[kind]["url"]
+        folder = self.props_dir / "downloads" / "sketchfab" / f"{slug(r.title)}-{r.id[:8]}"
+        limit = int(self.max_mb * 1e6)
+        if kind == "glb":
+            dest = folder / f"{slug(r.title)}.glb"
+            self._fetch(url, dest, limit)
+            return dest.relative_to(self.props_dir).as_posix()
+        archive = folder / "download.zip"
+        self._fetch(url, archive, limit)
+        try:
+            main = self._unzip(archive, folder, limit * 3)
+        finally:
+            archive.unlink(missing_ok=True)
+        return main.relative_to(self.props_dir).as_posix()
+
+    @staticmethod
+    def _unzip(archive: Path, folder: Path, max_bytes: int) -> Path:
+        """Extract only model files, refusing paths that escape the folder and decompression bombs."""
+        root = folder.resolve()
+        main = None
+        with zipfile.ZipFile(archive) as z:
+            if sum(i.file_size for i in z.infolist()) > max_bytes:
+                raise PermissionError("The unpacked model would be too large.")
+            for info in z.infolist():
+                if info.is_dir() or Path(info.filename).suffix.lower() not in ALLOWED_EXT:
+                    continue
+                target = (folder / info.filename).resolve()
+                if root not in target.parents:
+                    raise ValueError("unsafe file path in the download")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with z.open(info) as src, target.open("wb") as dst:
+                    dst.write(src.read())
+                if target.suffix.lower() in (".gltf", ".glb") and (main is None or len(target.parts) < len(main.parts)):
+                    main = target
+        if main is None:
+            raise ValueError("the download had no .gltf or .glb file")
+        return main
+
+    def _credit(self, r: Result, rel: str) -> None:
+        """Remember where it came from and under which licence (most licences ask for credit)."""
+        info = {"title": r.title, "author": r.author, "license": r.license, "source": r.source, "url": r.page,
+                "file": rel, "downloaded": time.strftime("%Y-%m-%d")}
+        (self.props_dir / rel).parent.joinpath("credit.json").write_text(json.dumps(info, indent=2), encoding="utf-8")
+        with (self.props_dir / "CREDITS.md").open("a", encoding="utf-8") as fh:
+            fh.write(f"- {r.title} by {r.author}, {r.license}, {r.page} (downloaded {info['downloaded']}, {rel})\n")

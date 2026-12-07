@@ -92,7 +92,10 @@ class AppState:
                            generate_model=str(self.cfg.get("interface.generate_model", "gemini-3.5-flash-lite")),
                            blender_path=str(self.cfg.get("interface.blender_path", "")),
                            api_key_env=str(self.cfg.get("brain.gemini.api_key_env", "GEMINI_API_KEY")),
-                           usage=self.alfred.usage)
+                           usage=self.alfred.usage, on_notice=self._board_notice,
+                           find_picture=lambda name: self.display.find_file(name),
+                           camera_frame=lambda: self.camera.frame() if self.camera.running else None,
+                           pause_gpu=self._gpu_pause, resume_gpu=self._gpu_resume)
         self.wake = None              # live.wake.WakeListener ("Alfred" wake word)
         self.start_live = None        # coroutine(initial_text, idle_close_s), set by the Talk tab
         self.loop = None
@@ -127,6 +130,8 @@ class AppState:
         extra = self.cfg.get("screen.blocked_titles", ["api key", "password"])
         self._blocked_re = _re.compile("|".join(_re.escape(p) for p in extra), _re.I) if extra else None
         self.media.blocked = self.blocked_title
+        self.media.board_open = lambda: self.board.is_open
+        self.media.board_frame = lambda: self.share.frame() if self.share is not None and getattr(self.share, "label", "") == "board" else None
 
     # ---- the hand-tracked board ("open interface") ----------------------------------------------
 
@@ -145,6 +150,23 @@ class AppState:
         self.controller.on_action = lambda text: self.actions.append(text)
         if self.live:
             self.live.controller = self.controller
+
+    def _board_notice(self, text: str) -> None:
+        """Something happened on the board (a card was tapped): tell Live, quietly, from the picker thread."""
+        if self.live is not None and self.loop is not None:
+            asyncio.run_coroutine_threadsafe(self.live.note(text), self.loop)
+
+    def _gpu_pause(self) -> None:
+        """Photo-to-3D needs most of the GPU: stop the scene analysis (faces, objects) until it is done."""
+        self._analyzer_was_on = bool(self.analyzer is not None and self.analyzer.running)
+        if self._analyzer_was_on:
+            self.analyzer.stop()
+            time.sleep(1.5)                                  # let the look in progress finish
+
+    def _gpu_resume(self) -> None:
+        if getattr(self, "_analyzer_was_on", False) and self.analyzer is not None:
+            self.analyzer.start()
+            self._analyzer_was_on = False
 
     def _board_release_camera(self) -> None:
         """Chrome needs the webcam for hand tracking: stop Alfred's own capture first."""
